@@ -1,0 +1,132 @@
+"""AI Farmer - MQTT subscriber that logs every ESP32 message to SQLite.
+
+Run (inside the farenv venv, with Mosquitto running):
+    python subscriber.py
+
+Tables in farm.db:
+    sensor_readings  one row per sensor message (farm/<node>/sensors)
+    events           node status (online/offline) and command acks
+"""
+import json
+import signal
+import sqlite3
+import sys
+from datetime import datetime, timezone
+
+import farm_config as cfg
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sensor_readings (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at   TEXT    NOT NULL,          -- UTC ISO-8601, laptop clock
+    node          TEXT    NOT NULL,
+    temperature_c REAL,
+    humidity_pct  REAL,
+    soil_raw      INTEGER,
+    soil_pct      INTEGER,
+    light_raw     INTEGER,
+    light_lux     REAL,
+    pump_on       INTEGER,
+    motor         TEXT,
+    rssi          INTEGER,
+    uptime_s      INTEGER,
+    raw_json      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_readings_node_time ON sensor_readings(node, received_at);
+
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at TEXT NOT NULL,
+    node        TEXT NOT NULL,
+    kind        TEXT NOT NULL,                -- 'status' or 'ack'
+    payload     TEXT NOT NULL
+);
+"""
+
+READING_FIELDS = ["temperature_c", "humidity_pct", "soil_raw", "soil_pct",
+                  "light_raw", "light_lux", "pump_on", "motor", "rssi", "uptime_s"]
+
+
+def open_db(path):
+    db = sqlite3.connect(path, check_same_thread=False)
+    db.execute("PRAGMA journal_mode=WAL")   # lets a dashboard read while we write
+    db.executescript(SCHEMA)
+    db.commit()
+    return db
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def handle(db, topic, payload_bytes):
+    parts = topic.split("/")
+    if len(parts) != 3 or parts[0] != "farm":
+        return
+    node, kind = parts[1], parts[2]
+    text = payload_bytes.decode("utf-8", errors="replace")
+    ts = now_iso()
+
+    if kind == "sensors":
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            print(f"[{ts}] {node}: bad JSON ignored: {text!r}", file=sys.stderr)
+            return
+        values = [data.get(f) for f in READING_FIELDS]
+        if values[READING_FIELDS.index("pump_on")] is not None:
+            values[READING_FIELDS.index("pump_on")] = int(bool(data["pump_on"]))
+        db.execute(
+            f"INSERT INTO sensor_readings (received_at, node, {', '.join(READING_FIELDS)}, raw_json) "
+            f"VALUES (?, ?, {', '.join('?' * len(READING_FIELDS))}, ?)",
+            [ts, node, *values, text],
+        )
+        db.commit()
+        light = data.get("light_lux", data.get("light_raw"))
+        print(f"[{ts}] {node}  T={data.get('temperature_c')}C  H={data.get('humidity_pct')}%  "
+              f"soil={data.get('soil_pct')}%  light={light}  pump={'ON' if data.get('pump_on') else 'off'}  "
+              f"motor={data.get('motor')}")
+    elif kind in ("status", "ack"):
+        db.execute("INSERT INTO events (received_at, node, kind, payload) VALUES (?, ?, ?, ?)",
+                   (ts, node, kind, text))
+        db.commit()
+        print(f"[{ts}] {node}  {kind.upper()}: {text}")
+
+
+def main():
+    db = open_db(cfg.DB_PATH)
+    client = cfg.make_client("ai-farmer-logger")
+
+    def on_connect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            print(f"MQTT connect failed: {reason_code}", file=sys.stderr)
+            return
+        print(f"Connected to {cfg.MQTT_HOST}:{cfg.MQTT_PORT}, logging to {cfg.DB_PATH}")
+        # (Re)subscribe on every connect so a broker restart is survived.
+        client.subscribe([("farm/+/sensors", 1), ("farm/+/status", 1), ("farm/+/ack", 1)])
+
+    def on_disconnect(client, userdata, flags, reason_code, properties):
+        print(f"Disconnected ({reason_code}), retrying...", file=sys.stderr)
+
+    def on_message(client, userdata, msg):
+        try:
+            handle(db, msg.topic, msg.payload)
+        except Exception as exc:  # keep logging even if one message is odd
+            print(f"Error handling {msg.topic}: {exc}", file=sys.stderr)
+
+    client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+    client.on_message = on_message
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
+
+    signal.signal(signal.SIGINT, lambda *_: client.disconnect())
+    client.connect_async(cfg.MQTT_HOST, cfg.MQTT_PORT, keepalive=30)
+    try:
+        client.loop_forever(retry_first_connection=True)
+    finally:
+        db.close()
+        print("Stopped.")
+
+
+if __name__ == "__main__":
+    main()

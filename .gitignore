@@ -1,0 +1,5 @@
+esp32/esp32_sensor_node/config.h
+laptop/farm.db*
+__pycache__/
+*.pyc
+passwd
