@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS vision (
     plant         TEXT,
     disease       TEXT,
     confidence    REAL,
+    status        TEXT,                     -- ok | low_confidence | no_leaf (trained model only)
+    category      TEXT,
     model         TEXT,
     image         TEXT,                     -- path of the saved JPEG on the laptop
     raw_json      TEXT    NOT NULL
@@ -136,12 +138,18 @@ def handle(db, topic, payload_bytes):
             d = json.loads(text)
         except json.JSONDecodeError:
             return
+        # Accepts both autopilot.py results and vision/vision_node.py results.
+        status = d.get("status")
+        present = d.get("plant_present", status is not None and status != "no_leaf")
+        ratio = d.get("green_ratio", d.get("leaf_fraction"))
         db.execute("INSERT INTO vision (received_at, node, pan, tilt, plant_present, green_ratio, plant, disease, "
-                   "confidence, model, image, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (ts, node, d.get("pan"), d.get("tilt"), int(bool(d.get("plant_present"))), d.get("green_ratio"),
-                    d.get("plant"), d.get("disease"), d.get("confidence"), d.get("model"), d.get("image"), text))
+                   "confidence, status, category, model, image, raw_json) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (ts, node, d.get("pan"), d.get("tilt"), int(bool(present)), ratio,
+                    d.get("plant"), d.get("disease"), d.get("confidence"), status, d.get("category"),
+                    d.get("model"), d.get("image"), text))
         db.commit()
-        if d.get("plant_present"):
+        if present:
             print(f"[{ts}] {node}  VISION pan {d.get('pan')}: plant={d.get('plant')} disease={d.get('disease')} "
                   f"conf={d.get('confidence')}")
     elif kind in ("status", "ack"):

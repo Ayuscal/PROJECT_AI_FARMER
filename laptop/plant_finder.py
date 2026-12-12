@@ -1,18 +1,15 @@
-"""AI Farmer - camera frames and plant / disease analysis for the laptop.
+"""AI Farmer - camera snapshots and a simple plant finder for autopilot.py.
 
-Two layers, so the rover works today and gets smarter when the model is ready:
+autopilot.py uses the trained model in vision/ (PlantDiseaseDetector) when
+vision/models/ holds one. Until then it falls back to PlantAnalyzer below:
 
-1. Plant finder (always on): an OpenCV green-pixel check that says whether a
-   plant is in view, how much of the frame it fills, and where it is (left /
-   centre / right). Used by autopilot.py to steer toward plants.
+1. Plant finder: an OpenCV green-pixel check that says whether a plant is in
+   view, how much of the frame it fills, and where it is (left / right).
 
-2. Disease classifier (plug-in): if a trained Keras model is found, each frame
-   with a plant is classified. Point DISEASE_MODEL at the model file and put a
-   labels.txt next to it (one class name per line, in the model's output order,
-   e.g. PlantVillage names like "Tomato___Early_blight"). Without a model the
-   result says disease=None and model="none".
+2. Optional single-file Keras model: point DISEASE_MODEL at a .keras file with
+   a labels.txt next to it (one PlantVillage class name per line).
 
-    from vision import Camera, PlantAnalyzer
+    from plant_finder import Camera, PlantAnalyzer
     cam = Camera("http://192.168.1.60")       # ESP32-CAM base URL
     frame = cam.grab()
     result = PlantAnalyzer().analyze(frame)

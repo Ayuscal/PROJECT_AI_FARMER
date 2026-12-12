@@ -29,7 +29,42 @@ import threading
 import time
 
 import farm_config as cfg
-from vision import Camera, FakeCamera, PlantAnalyzer, save_frame
+from plant_finder import Camera, FakeCamera, PlantAnalyzer, save_frame
+
+
+class ModelAnalyzer:
+    """Adapts vision/detector.py (the trained PlantVillage model) to the autopilot's result format."""
+
+    def __init__(self, detector):
+        self.det = detector
+        self.model_name = f"vision/models ({detector.backend}, {len(detector.classes)} classes)"
+
+    def analyze(self, frame):
+        r = self.det.predict(frame)
+        box = r.get("box")
+        plant_x = None
+        if box:
+            x, y, w, h = box
+            plant_x = round(((x + w / 2) / frame.shape[1]) * 2 - 1, 2)
+        r.update(
+            plant_present=r["status"] != "no_leaf",
+            green_ratio=r.get("leaf_fraction", 0.0),
+            plant_x=plant_x,
+            model=self.model_name,
+        )
+        if r["status"] != "ok":       # only confident results are named
+            r.update(plant=None if r["status"] == "no_leaf" else r["plant"])
+        return r
+
+
+def load_analyzer():
+    """Trained model from vision/ if present, else the green-pixel plant finder."""
+    try:
+        from vision.detector import PlantDiseaseDetector
+        return ModelAnalyzer(PlantDiseaseDetector())
+    except (ImportError, FileNotFoundError, OSError) as e:
+        print(f"Disease model not loaded ({type(e).__name__}: {e}); using the green-area plant finder.")
+        return PlantAnalyzer()
 
 
 class Rover:
@@ -150,7 +185,7 @@ def scan(rover, cam, analyzer, angles, tilt, captures, settle):
         r.update(pan=pan, tilt=tilt, image=save_frame(frame, captures, f"pan{pan}"))
         rover.publish("vision", r)
         results.append((pan, r))
-        label = f"{r['plant']} / {r['disease']} ({r['confidence']})" if r["plant"] else ""
+        label = f"{r['plant']} / {r['disease']} ({r['confidence']}, {r.get('status', '')})" if r["plant"] else ""
         print(f"  pan {pan:3d}: green {r['green_ratio']:.2f} {'PLANT ' + label if r['plant_present'] else ''}")
     rover.send("camera", {"center": True})
     return results
@@ -176,7 +211,7 @@ def main():
     if not args.cam and not args.fake_cam:
         p.error("give --cam http://<esp32-cam-ip> or --fake-cam")
     cam = FakeCamera() if args.fake_cam else Camera(args.cam)
-    analyzer = PlantAnalyzer()
+    analyzer = load_analyzer()
     angles = [int(a) for a in args.pans.split(",")]
     print(f"Disease model: {analyzer.model_name}")
 

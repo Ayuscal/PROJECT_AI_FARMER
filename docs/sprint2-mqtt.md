@@ -4,7 +4,7 @@
 ESP32 DevKit (DHT22, light, servo soil probe) --WiFi/MQTT--> Mosquitto on ThinkPad --> subscriber.py --> farm.db (SQLite)
 ESP32 DevKit (L298N 4 wheels, pump relay, buzzer) <--MQTT-- drive.py / send_command.py (later: AI decision engine)
 ESP32 DevKit (2 camera servos: pan + tilt) <--MQTT-- drive.py / autopilot.py
-ESP32-CAM --HTTP video / snapshots--> drive.py (you drive) or autopilot.py (it drives itself) + vision.py
+ESP32-CAM --HTTP video / snapshots--> drive.py (you drive) or autopilot.py (it drives itself) + vision/ disease model
 ```
 
 Two boards, two jobs:
@@ -22,7 +22,8 @@ Two boards, two jobs:
 | `laptop/subscriber.py` | Logs every message into `farm.db` |
 | `laptop/drive.py` | Drive window: ESP32-CAM video + keyboard driving + camera aim + live readings |
 | `laptop/autopilot.py` | Self-driving patrol: scan with the camera, visit plants, sample soil, avoid obstacles |
-| `laptop/vision.py` | Camera snapshots, plant finder, and the plug-in point for the disease model |
+| `laptop/plant_finder.py` | Camera snapshots and a simple green-area plant finder (used until the disease model is trained) |
+| `laptop/vision/` | PlantVillage disease model: training, detector, and `vision_node.py` (see `laptop/vision/README.md`) |
 | `laptop/send_command.py` | Sends one command and waits for the ESP32's ack |
 | `laptop/fake_node.py` | Simulated DevKit, to test the laptop side without hardware |
 | `laptop/farm_config.py` | Shared settings, read from environment variables |
@@ -79,7 +80,7 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | `farm/node1/cmd/soil` | laptop → DevKit | `{"action":"sample"}`, `{"action":"down"}`, `{"action":"up"}`, `{"action":"angle","deg":90}` |
 | `farm/node1/cmd/camera` | laptop → DevKit | `{"pan":90,"tilt":70}` (either or both) or `{"center":true}` |
 | `farm/node1/range` | DevKit → laptop, 5×/s | `{"cm":42.5}` (only with `USE_ULTRASONIC 1`) |
-| `farm/node1/vision` | autopilot → logger | `{"pan":50,"plant_present":true,"green_ratio":0.12,"plant":"Tomato","disease":"Early blight","confidence":0.91,"image":"captures/2026-12-12/104501_pan50.jpg"}` |
+| `farm/node1/vision` | autopilot / vision_node → logger | `{"pan":50,"plant_present":true,"plant":"Tomato","disease":"Early blight","confidence":0.91,"status":"ok","category":"Early Blight","image":"captures/2026-12-12/104501_pan50.jpg"}`. Only `status` `ok` is a confident result |
 | `farm/node1/cmd/pump` | laptop → DevKit | `{"state":"on","seconds":10}` or `{"state":"off"}` |
 | `farm/node1/cmd/buzzer` | laptop → DevKit | `{"ms":300}` |
 
@@ -196,11 +197,11 @@ python autopilot.py --cam http://192.168.1.60 --steps 10              # then: pa
 ```
 Each step it turns the camera left, centre and right, takes a snapshot at each, and looks for plants. If it finds one, it turns toward it and samples the soil next to it. Then it drives forward a short way. If the ultrasonic sensor or the DevKit reports something in the way, it backs up and turns. Every snapshot is saved under `laptop/captures/<date>/`. This builds your Sprint 3 dataset as it drives. Every result goes into the `vision` table. Ctrl+C stops it, and the rover stops too.
 
-Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step-ms`, `--speed`, `--tilt` (look down at plants), and `--pans`. Use `--cam` with the **base** address (`http://<cam-ip>`), not the `:81/stream` one. It takes snapshots from `/capture`, so `drive.py` can keep the video open at the same time. If plants aren't detected, lower `PLANT_MIN_RATIO` in `vision.py`.
+Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step-ms`, `--speed`, `--tilt` (look down at plants), and `--pans`. Use `--cam` with the **base** address (`http://<cam-ip>`), not the `:81/stream` one. It takes snapshots from `/capture`, so `drive.py` can keep the video open at the same time. If plants aren't detected, lower `PLANT_MIN_RATIO` in `plant_finder.py` (no model yet) or `--min-leaf-fraction` in the vision detector.
 
 **Without an ultrasonic sensor**, the autopilot only sees what's in front of the camera. It can't see table edges, low obstacles, or anything beside it. Test on an open floor and stay close.
 
-**Disease detection:** for now, `vision.py` only finds plants (green areas). When the trained PlantVillage model is ready, save it as a `.keras` file with a `labels.txt` next to it (one class per line, in output order). Then set `$env:DISEASE_MODEL="C:\path\to\model.keras"`. From then on, each plant the autopilot sees is classified, and the result shows up with its plant, disease and confidence in the log and the `vision` table. TensorFlow is loaded only when a model is set.
+**Disease detection:** train the model once with `laptop/vision/train.py` (see `laptop/vision/README.md`). It ends up in `laptop/vision/models/`. The autopilot picks it up on its own and prints `Disease model: vision/models (...)` at the start. Each plant it sees then gets a plant, a disease, a confidence and a status in the log and the `vision` table. Only `status: ok` counts as a confident result. Until the model exists, the autopilot still runs, finding plants by their green colour only.
 
 ### No hardware handy?
 
@@ -228,11 +229,11 @@ Or open `farm.db` with the free *DB Browser for SQLite*. `received_at` is stored
 | `temperature_c: null` | DHT22 wiring, or missing pull-up resistor |
 | `soil_raw` always 0 or 4095 | Probe on an ADC2 pin, or AO not connected |
 | ESP32-CAM keeps restarting, "Brownout detector" | Weak 5 V: power it from the LM2596, short thick wires |
-| Autopilot never finds plants | Raise the camera tilt toward the plants, or lower `PLANT_MIN_RATIO` in `vision.py` |
+| Autopilot never finds plants | Raise the camera tilt toward the plants, or lower `PLANT_MIN_RATIO` in `plant_finder.py` |
 | Autopilot turns away from plants | The pan servo is mounted the other way round: change `offset = pan - 90` to `offset = 90 - pan` in `autopilot.py` |
 | Board won't boot or upload with everything connected | Something wired to a strapping pin (GPIO0, 2, 5, 12, 15) |
 | Commands time out with "No ack" | DevKit offline; check `farm/node1/status` |
 
 ## Next
-- Train the PlantVillage disease model (separate thread) and plug it in with `DISEASE_MODEL`
+- Train the PlantVillage disease model (`laptop/vision/train.py`); the autopilot uses it automatically
 - Live dashboard reading `farm.db`: sensors, soil samples, vision results with their images
