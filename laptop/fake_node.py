@@ -26,13 +26,16 @@ def main():
     p.add_argument("--interval", type=float, default=5.0, help="seconds between environment messages")
     p.add_argument("--soil-every", type=float, default=60.0, help="automatic soil sample period in s (0 = off)")
     p.add_argument("--count", type=int, default=0, help="stop after N environment messages (0 = forever)")
+    p.add_argument("--ultrasonic", action="store_true", help="simulate the HC-SR04 (range topic, obstacle stops)")
     args = p.parse_args()
 
     base = f"farm/{args.node}"
     lock = threading.Lock()
     st = {"pump_on": False, "pump_off_at": 0.0, "motor": "stop", "motor_stop_at": 0.0,
           "probe": "up", "probe_next": 0.0, "trigger": "auto", "moisture": 45.0,
-          "last_soil": None, "last_sample_at": time.time()}
+          "last_soil": None, "last_sample_at": time.time(), "pan": 90, "tilt": 90,
+          "range": 150.0, "last_range_pub": 0.0}
+    OBSTACLE_CM = 25
     client = cfg.make_client(f"ai-farmer-fake-{args.node}")
     client.will_set(f"{base}/status", "offline", qos=1, retain=True)
 
@@ -63,6 +66,9 @@ def main():
                 if st["probe"] != "up":
                     st.update(motor="stop", motor_stop_at=0)
                     return ack("motor", f"refused: soil probe is {st['probe']}")
+                if action == "forward" and args.ultrasonic and st["range"] < OBSTACLE_CM:
+                    st.update(motor="stop", motor_stop_at=0)
+                    return ack("motor", f"refused: obstacle at {st['range']:.0f} cm")
                 if action not in ("forward", "backward", "left", "right"):
                     return ack("motor", f"unknown action: {action}")
                 ms = body.get("ms", int(body.get("seconds", 0.5) * 1000))
@@ -87,6 +93,13 @@ def main():
                     ack("soil", f"servo at {int(body.get('deg', 10))} deg (send up to park)")
                 else:
                     ack("soil", f"unknown action: {action}")
+            elif cmd == "camera":
+                if body.get("center"):
+                    st.update(pan=90, tilt=90)
+                else:
+                    st["pan"] = max(20, min(160, int(body.get("pan", st["pan"]))))
+                    st["tilt"] = max(45, min(135, int(body.get("tilt", st["tilt"]))))
+                ack("camera", f"pan {st['pan']} tilt {st['tilt']}")
             elif cmd == "pump":
                 if body.get("state") == "on":
                     secs = max(1, min(int(body.get("seconds", 5)), 30))
@@ -108,6 +121,18 @@ def main():
                 st.update(pump_on=False, pump_off_at=0); ack("pump", "auto off")
             if st["motor_stop_at"] and now >= st["motor_stop_at"]:
                 st.update(motor="stop", motor_stop_at=0)
+            if args.ultrasonic:
+                # forward closes the gap, backward/turning opens it up again
+                d = {"forward": -2.0, "backward": 2.0}.get(st["motor"], 0.0)
+                if st["motor"] in ("left", "right"):
+                    d = random.uniform(1, 5)
+                st["range"] = max(5.0, min(300.0, st["range"] + d + random.uniform(-1, 1)))
+                if st["motor"] == "forward" and st["range"] < OBSTACLE_CM:
+                    st.update(motor="stop", motor_stop_at=0)
+                    ack("motor", f"obstacle stop at {st['range']:.0f} cm")
+                if now - st["last_range_pub"] >= 0.2:
+                    st["last_range_pub"] = now
+                    client.publish(f"{base}/range", json.dumps({"cm": round(st["range"], 1)}))
             if st["probe"] in ("lowering", "settling", "raising") and now >= st["probe_next"]:
                 if st["probe"] == "lowering":
                     st.update(probe="settling", probe_next=now + SOIL_SETTLE_S)
@@ -150,6 +175,8 @@ def main():
                         "light_raw": random.randint(800, 3500),
                         "soil_pct": soil["soil_pct"] if soil else None,
                         "probe": st["probe"],
+                        "pan": st["pan"],
+                        "tilt": st["tilt"],
                         "pump_on": st["pump_on"],
                         "motor": st["motor"],
                         "rssi": random.randint(-70, -45),

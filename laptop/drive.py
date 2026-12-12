@@ -10,6 +10,8 @@ Keys (click the video window first so it has keyboard focus):
     W / Up arrow      forward             S / Down arrow   backward
     A / Left arrow    spin left           D / Right arrow  spin right
     Space             stop now            + / -            speed up / down
+    J / L             camera left/right   I / K            camera up/down
+    C                 center camera
     P                 take a soil sample  U                lift soil probe
     B                 beep                Q or Esc         stop and quit
 
@@ -78,14 +80,15 @@ def main():
     args = p.parse_args()
 
     base = f"farm/{args.node}"
-    state = {"sensors": {}, "soil": None, "ack": "", "status": "?", "speed": args.speed}
+    state = {"sensors": {}, "soil": None, "ack": "", "status": "?", "speed": args.speed,
+             "pan": None, "tilt": None, "range": None}
     client = cfg.make_client("ai-farmer-drive")
 
     def on_connect(client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
             state["ack"] = f"MQTT connect failed: {reason_code}"
             return
-        client.subscribe([(f"{base}/sensors", 0), (f"{base}/soil", 1),
+        client.subscribe([(f"{base}/sensors", 0), (f"{base}/soil", 1), (f"{base}/range", 0),
                           (f"{base}/ack", 1), (f"{base}/status", 1)])
 
     def on_message(client, userdata, msg):
@@ -94,6 +97,11 @@ def main():
         try:
             if kind == "sensors":
                 state["sensors"] = json.loads(text)
+                if state["pan"] is None:   # start from wherever the camera is pointing
+                    state["pan"] = state["sensors"].get("pan", 90)
+                    state["tilt"] = state["sensors"].get("tilt", 90)
+            elif kind == "range":
+                state["range"] = json.loads(text).get("cm")
             elif kind == "soil":
                 state["soil"] = json.loads(text)
             elif kind == "ack":
@@ -146,6 +154,18 @@ def main():
                 send("soil", {"action": "up"})
             elif key in (ord("b"), ord("B")):
                 send("buzzer", {"ms": 200})
+            elif key in (ord("j"), ord("J"), ord("l"), ord("L"), ord("i"), ord("I"), ord("k"), ord("K")):
+                pan = state["pan"] if state["pan"] is not None else 90
+                tilt = state["tilt"] if state["tilt"] is not None else 90
+                ch = chr(key).lower()
+                # Servo direction depends on how it is mounted; swap the signs here if it moves the wrong way.
+                pan += {"j": 10, "l": -10}.get(ch, 0)
+                tilt += {"i": 10, "k": -10}.get(ch, 0)
+                state["pan"], state["tilt"] = max(0, min(180, pan)), max(0, min(180, tilt))
+                send("camera", {"pan": state["pan"], "tilt": state["tilt"]})
+            elif key in (ord("c"), ord("C")):
+                state["pan"], state["tilt"] = None, None   # re-read the centre from the next sensors message
+                send("camera", {"center": True})
             # Forget the held action once the ESP32's own timer would have stopped it
             if last_action != "stop" and now - last_sent > args.ms / 1000:
                 last_action = "stop"
@@ -167,7 +187,9 @@ def draw_hud(frame, state, action, stream):
     light = s.get("light_lux", s.get("light_raw"))
     lines = [
         f"node {state['status']}   drive: {action}   speed {state['speed']}   probe: {s.get('probe', '?')}",
-        f"T {s.get('temperature_c')} C   H {s.get('humidity_pct')} %   light {light}",
+        f"T {s.get('temperature_c')} C   H {s.get('humidity_pct')} %   light {light}   "
+        f"cam pan {state['pan']} tilt {state['tilt']}"
+        + (f"   range {state['range']} cm" if state["range"] is not None else ""),
         f"soil {soil['soil_pct']} % ({soil['trigger']})" if soil else f"soil {s.get('soil_pct')} %",
         state["ack"],
     ]
@@ -182,7 +204,7 @@ def draw_hud(frame, state, action, stream):
         cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
         y += 22
-    cv2.putText(frame, "WASD/arrows drive  space stop  +/- speed  P soil  U probe up  Q quit",
+    cv2.putText(frame, "WASD drive  space stop  +/- speed  IJKL camera  C center  P soil  U probe up  Q quit",
                 (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 255, 200), 1, cv2.LINE_AA)
 
 

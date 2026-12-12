@@ -25,9 +25,10 @@
 // ---- Soil moisture calibration (raw 12-bit ADC values) ----
 // Lower the probe (python send_command.py soil down), read soil_raw in dry
 // air and in a glass of water, then put those numbers here.
-// Capacitive v1.2 probes are usually ~3000 dry / ~1300 wet.
-#define SOIL_RAW_DRY   3000
-#define SOIL_RAW_WET   1300
+// Resistive fork probes (the two-prong YL-69 type) read about 4095 dry and
+// 1200-1800 wet on AO; capacitive v1.2 probes about 3000 dry / 1300 wet.
+#define SOIL_RAW_DRY   4095
+#define SOIL_RAW_WET   1500
 
 // ---- Soil probe servo ----
 // Find these angles with: python send_command.py soil angle 90  (try values)
@@ -38,11 +39,33 @@
 #define SOIL_SAMPLES          10     // ADC readings averaged per sample
 #define SOIL_AUTO_INTERVAL_S  600    // automatic sample every N seconds (0 = only on command)
 
+// Resistive fork probes (YL-69 / HW-103 board) corrode when powered all the time.
+// 1 = probe VCC wired to GPIO32 and switched on only while sampling, 0 = VCC on 3.3V.
+#define SOIL_POWER_SWITCHED   1
+
+// ---- Camera pan/tilt servos (degrees) ----
+// Find the values with: python send_command.py camera 90 90
+#define CAM_PAN_CENTER        90     // camera looking straight ahead
+#define CAM_PAN_MIN           20
+#define CAM_PAN_MAX           160
+#define CAM_TILT_CENTER       90     // camera level
+#define CAM_TILT_MIN          45     // keep the camera from hitting the chassis
+#define CAM_TILT_MAX          135
+
+// ---- Ultrasonic obstacle sensor (HC-SR04, optional) ----
+// 1 = fitted (TRIG GPIO21, ECHO GPIO39 through a 1k/2k divider). Not with USE_BH1750.
+#define USE_ULTRASONIC        0
+#define OBSTACLE_STOP_CM      25     // forward driving stops closer than this
+
 // ---- Timing and safety ----
 #define PUBLISH_INTERVAL_MS   5000   // how often environment data is sent
 #define PUMP_MAX_SECONDS      30     // pump never runs longer than this per command
 #define MOTOR_MAX_MS          3000   // one drive command never runs longer than this
 #define MOTOR_MIN_DUTY        120    // below this most gear motors on an L298N just hum
+// Full-speed cap (0-255). TT gear motors are rated 3-6 V. The L298N drops about 2 V:
+//   2 x 18650 in series (8.4 V full)  -> 255 is fine
+//   4 x 18650 in series (16.8 V full) -> use about 100, and MOTOR_MIN_DUTY about 60
+#define MOTOR_MAX_DUTY        255
 
 // Set to 1 if your relay board switches ON when the input is LOW
 // (most cheap blue 5V relay modules are active-LOW).

@@ -9,6 +9,9 @@
     Runs automatically every SOIL_AUTO_INTERVAL_S and on command.
   - Drives four wheels through one L298N (left pair on OUT1/OUT2, right pair
     on OUT3/OUT4), plus the pump relay and buzzer.
+  - Aims the ESP32-CAM with two servos (pan = side to side, tilt = up/down).
+  - Optional HC-SR04 ultrasonic sensor: brakes on its own before an obstacle,
+    even if WiFi or the laptop lags (USE_ULTRASONIC in config.h).
 
   Libraries (Arduino IDE > Library Manager):
     - PubSubClient            by Nick O'Leary
@@ -21,12 +24,15 @@
   Topics (NODE_ID = node1 by default):
     farm/node1/sensors     <- every PUBLISH_INTERVAL_MS: environment + robot state
     farm/node1/soil        <- one message per completed soil sample
+    farm/node1/range       <- {"cm":42.5} 5x per second (only with USE_ULTRASONIC)
     farm/node1/status      <- "online" / "offline" (retained, offline via MQTT last-will)
     farm/node1/ack         <- confirms each command
     farm/node1/cmd/soil    -> {"action":"sample"} | {"action":"down"} | {"action":"up"}
                               | {"action":"angle","deg":90}   (for finding servo angles)
     farm/node1/cmd/motor   -> {"action":"forward","speed":180,"ms":500}
                               action: forward | backward | left | right | stop
+    farm/node1/cmd/camera  -> {"pan":90,"tilt":80}  (either or both, degrees)
+                              | {"center":true}
     farm/node1/cmd/pump    -> {"state":"on","seconds":10}  or  {"state":"off"}
     farm/node1/cmd/buzzer  -> {"ms":300}
 
@@ -39,6 +45,8 @@
       lost connection or a crashed laptop script cannot leave the rover running.
     - Pump stops after at most PUMP_MAX_SECONDS.
     - Wheels and pump stop at once if WiFi or MQTT drops.
+    - With USE_ULTRASONIC, "forward" is refused or stopped when something is
+      closer than OBSTACLE_STOP_CM. Backward and turning still work, to get out.
 */
 
 #include <WiFi.h>
@@ -52,12 +60,20 @@
   #include <BH1750.h>
   BH1750 lightMeter;
 #endif
+#if USE_BH1750 && USE_ULTRASONIC
+  #error "BH1750 (SDA GPIO21) and the ultrasonic TRIG (GPIO21) share a pin: move one of them"
+#endif
 
 // ---------- Pins (ESP32 DevKit, WROOM module) ----------
 #define PIN_DHT       4
 #define PIN_SOIL      34     // ADC1 only - ADC2 pins do not work while WiFi is on
 #define PIN_LDR       35     // ADC1
 #define PIN_SERVO     18     // soil probe servo signal
+#define PIN_PAN       19     // camera pan servo (side to side)
+#define PIN_TILT      13     // camera tilt servo (up / down)
+#define PIN_SOIL_PWR  32     // powers the soil probe only while reading (SOIL_POWER_SWITCHED)
+#define PIN_TRIG      21     // HC-SR04 TRIG (USE_ULTRASONIC)
+#define PIN_ECHO      39     // HC-SR04 ECHO via 1k/2k divider - input-only pin, 3.3V max
 #define PIN_RELAY     26
 #define PIN_BUZZER    23
 #define PIN_ENA       25     // L298N ENA - left wheels speed
@@ -68,7 +84,8 @@
 #define PIN_IN4       17
 
 // LEDC: motors on channels 0/1 (timer 0, 1 kHz, 8-bit),
-// servo on channel 4 (timer 2, 50 Hz, 16-bit) so their timers never clash.
+// servos on channels 4/5 (timer 2) and 6 (timer 3), all 50 Hz 16-bit,
+// so motor and servo timers never clash.
 #define MOTOR_PWM_FREQ   1000
 #define MOTOR_PWM_BITS   8
 #define SERVO_PWM_FREQ   50
@@ -76,11 +93,13 @@
 #define CH_ENA           0
 #define CH_ENB           1
 #define CH_SERVO         4
+#define CH_PAN           5
+#define CH_TILT          6
 #define SERVO_MIN_US     500     // pulse width at 0 degrees (SG90/MG90S)
 #define SERVO_MAX_US     2400    // pulse width at 180 degrees
 
 // ---------- Topics ----------
-String T_SENSORS, T_SOIL, T_STATUS, T_ACK, T_CMD_ALL;
+String T_SENSORS, T_SOIL, T_RANGE, T_STATUS, T_ACK, T_CMD_ALL;
 
 DHT dht(PIN_DHT, DHT22);
 WiFiClient wifiClient;
@@ -104,6 +123,13 @@ String sampleTrigger = "auto";
 unsigned long lastSampleAt = 0;   // millis() of last completed sample (0 = none yet)
 int lastSoilRaw = -1;
 int lastSoilPct = -1;
+
+int panDeg = CAM_PAN_CENTER;
+int tiltDeg = CAM_TILT_CENTER;
+
+float rangeCm = -1;               // -1 = no echo / sensor off
+unsigned long lastRangeAt = 0;
+unsigned long lastRangePub = 0;
 
 const char* probeName(Probe p) {
   switch (p) {
@@ -134,11 +160,44 @@ void pwmWrite(uint8_t pin, uint8_t channel, uint32_t duty) {
 }
 
 // ---------- Actuators ----------
-void servoWrite(int deg) {
+void servoWriteOn(uint8_t pin, uint8_t channel, int deg) {
   deg = constrain(deg, 0, 180);
   uint32_t us = SERVO_MIN_US + (uint32_t)(SERVO_MAX_US - SERVO_MIN_US) * deg / 180;
   uint32_t duty = us * ((1UL << SERVO_PWM_BITS) - 1) / 20000UL;   // 20 ms period
-  pwmWrite(PIN_SERVO, CH_SERVO, duty);
+  pwmWrite(pin, channel, duty);
+}
+void servoWrite(int deg) { servoWriteOn(PIN_SERVO, CH_SERVO, deg); }   // soil probe
+
+void aimCamera(int pan, int tilt) {
+  panDeg = constrain(pan, CAM_PAN_MIN, CAM_PAN_MAX);
+  tiltDeg = constrain(tilt, CAM_TILT_MIN, CAM_TILT_MAX);
+  servoWriteOn(PIN_PAN, CH_PAN, panDeg);
+  servoWriteOn(PIN_TILT, CH_TILT, tiltDeg);
+}
+
+void soilPower(bool on) {
+#if SOIL_POWER_SWITCHED
+  digitalWrite(PIN_SOIL_PWR, on ? HIGH : LOW);
+#endif
+}
+
+bool obstacleAhead() {
+#if USE_ULTRASONIC
+  return rangeCm > 0 && rangeCm < OBSTACLE_STOP_CM && millis() - lastRangeAt < 500;
+#else
+  return false;
+#endif
+}
+
+void readRange() {
+#if USE_ULTRASONIC
+  digitalWrite(PIN_TRIG, LOW);  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH); delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  unsigned long us = pulseIn(PIN_ECHO, HIGH, 25000UL);   // 25 ms = about 4 m
+  rangeCm = us ? us / 58.0f : -1;
+  lastRangeAt = millis();
+#endif
 }
 
 void setRelay(bool on) {
@@ -149,8 +208,9 @@ void setRelay(bool on) {
 }
 
 void setMotors(const String& action, int speed) {
-  speed = constrain(speed, 0, 255);
-  if (speed > 0 && speed < MOTOR_MIN_DUTY) speed = MOTOR_MIN_DUTY;
+  // Commands use 0-255; scale to MOTOR_MAX_DUTY so a high-voltage pack can't overdrive the motors.
+  speed = constrain(speed, 0, 255) * MOTOR_MAX_DUTY / 255;
+  if (speed > 0 && speed < MOTOR_MIN_DUTY) speed = min(MOTOR_MIN_DUTY, MOTOR_MAX_DUTY);
   bool a1 = LOW, a2 = LOW, b1 = LOW, b2 = LOW;
   if (action == "forward")       { a1 = HIGH; b1 = HIGH; }
   else if (action == "backward") { a2 = HIGH; b2 = HIGH; }
@@ -193,12 +253,14 @@ bool probeBusy() { return probe == P_LOWERING || probe == P_SETTLING || probe ==
 void startSample(const String& trigger) {
   setMotors("stop", 0);                 // never drag the probe
   sampleTrigger = trigger;
+  soilPower(true);
   servoWrite(SERVO_DOWN_DEG);
   probe = P_LOWERING;
   probeNextAt = millis() + SERVO_MOVE_MS;
 }
 
 void raiseProbe() {
+  soilPower(false);
   servoWrite(SERVO_UP_DEG);
   probe = P_RAISING;
   probeNextAt = millis() + SERVO_MOVE_MS;
@@ -255,6 +317,11 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
     String action = doc["action"] | "stop";
     if (action == "stop") { setMotors("stop", 0); ack("motor", "stop"); return; }
     if (probe != P_UP) { setMotors("stop", 0); ack("motor", String("refused: soil probe is ") + probeName(probe)); return; }
+    if (action == "forward" && obstacleAhead()) {
+      setMotors("stop", 0);
+      ack("motor", "refused: obstacle at " + String(rangeCm, 0) + " cm");
+      return;
+    }
     int speed = doc["speed"] | 180;
     long ms = doc["ms"] | (long)((doc["seconds"] | 0.5f) * 1000);
     ms = constrain(ms, 50L, (long)MOTOR_MAX_MS);
@@ -274,6 +341,7 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
     } else if (action == "down") {
       if (probeBusy()) { ack("soil", String("busy: ") + probeName(probe)); return; }
       setMotors("stop", 0);
+      soilPower(true);
       servoWrite(SERVO_DOWN_DEG);
       probe = P_DOWN;
       ack("soil", "probe down (wheels locked until up)");
@@ -284,12 +352,21 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
       if (probeBusy()) { ack("soil", String("busy: ") + probeName(probe)); return; }
       int deg = constrain((int)(doc["deg"] | SERVO_UP_DEG), 0, 180);
       setMotors("stop", 0);
+      soilPower(true);
       servoWrite(deg);
       probe = P_MANUAL;
       ack("soil", "servo at " + String(deg) + " deg (send up to park)");
     } else {
       ack("soil", "unknown action: " + action);
     }
+
+  } else if (cmd == "camera") {
+    if (doc["center"] | false) {
+      aimCamera(CAM_PAN_CENTER, CAM_TILT_CENTER);
+    } else {
+      aimCamera(doc["pan"] | panDeg, doc["tilt"] | tiltDeg);
+    }
+    ack("camera", "pan " + String(panDeg) + " tilt " + String(tiltDeg));
 
   } else if (cmd == "pump") {
     String state = doc["state"] | "off";
@@ -373,6 +450,11 @@ void publishSensors() {
   // While the probe is held down by hand, also send a live reading (for calibration)
   if (probe == P_DOWN || probe == P_MANUAL) doc["soil_live_raw"] = analogRead(PIN_SOIL);
   doc["probe"] = probeName(probe);
+  doc["pan"] = panDeg;
+  doc["tilt"] = tiltDeg;
+#if USE_ULTRASONIC
+  if (rangeCm > 0) doc["range_cm"] = round(rangeCm); else doc["range_cm"] = nullptr;
+#endif
   doc["pump_on"] = pumpOn;
   doc["motor"] = motorState;
   doc["rssi"] = WiFi.RSSI();
@@ -395,7 +477,18 @@ void setup() {
   pwmSetup(PIN_ENA, CH_ENA, MOTOR_PWM_FREQ, MOTOR_PWM_BITS);
   pwmSetup(PIN_ENB, CH_ENB, MOTOR_PWM_FREQ, MOTOR_PWM_BITS);
   pwmSetup(PIN_SERVO, CH_SERVO, SERVO_PWM_FREQ, SERVO_PWM_BITS);
+  pwmSetup(PIN_PAN, CH_PAN, SERVO_PWM_FREQ, SERVO_PWM_BITS);
+  pwmSetup(PIN_TILT, CH_TILT, SERVO_PWM_FREQ, SERVO_PWM_BITS);
   stopDriveAndPump();
+  aimCamera(CAM_PAN_CENTER, CAM_TILT_CENTER);
+#if SOIL_POWER_SWITCHED
+  pinMode(PIN_SOIL_PWR, OUTPUT);
+  soilPower(false);
+#endif
+#if USE_ULTRASONIC
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+#endif
   servoWrite(SERVO_UP_DEG);              // park the probe at power-up
   probe = P_RAISING;
   probeNextAt = millis() + SERVO_MOVE_MS;
@@ -411,6 +504,7 @@ void setup() {
 
   T_SENSORS = String("farm/") + NODE_ID + "/sensors";
   T_SOIL    = String("farm/") + NODE_ID + "/soil";
+  T_RANGE   = String("farm/") + NODE_ID + "/range";
   T_STATUS  = String("farm/") + NODE_ID + "/status";
   T_ACK     = String("farm/") + NODE_ID + "/ack";
   T_CMD_ALL = String("farm/") + NODE_ID + "/cmd/#";
@@ -433,6 +527,16 @@ void loop() {
 
   updateProbe(now);
 
+#if USE_ULTRASONIC
+  if (now - lastRangeAt >= 60) {
+    readRange();
+    if (motorState == "forward" && obstacleAhead()) {
+      setMotors("stop", 0);
+      if (mqtt.connected()) ack("motor", "obstacle stop at " + String(rangeCm, 0) + " cm");
+    }
+  }
+#endif
+
   // Automatic soil sample, deferred while the rover is driving
   if (SOIL_AUTO_INTERVAL_S > 0 && probe == P_UP && motorState == "stop" &&
       (lastSampleAt == 0 ? now > 15000UL
@@ -451,6 +555,16 @@ void loop() {
     return;
   }
   mqtt.loop();
+
+#if USE_ULTRASONIC
+  if (now - lastRangePub >= 200) {
+    lastRangePub = now;
+    char rb[40];
+    if (rangeCm > 0) snprintf(rb, sizeof rb, "{\"cm\":%.1f}", rangeCm);
+    else snprintf(rb, sizeof rb, "{\"cm\":null}");
+    mqtt.publish(T_RANGE.c_str(), rb);
+  }
+#endif
 
   if (now - lastPublish >= PUBLISH_INTERVAL_MS) {
     lastPublish = now;

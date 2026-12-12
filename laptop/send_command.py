@@ -9,6 +9,8 @@ Examples:
     python send_command.py soil down         # hold probe in the soil (wheels locked)
     python send_command.py soil up
     python send_command.py soil angle 90     # move servo to 90 deg, to find UP/DOWN angles
+    python send_command.py camera 90 80      # pan 90 deg, tilt 80 deg
+    python send_command.py camera center
     python send_command.py buzzer 300        # beep 300 ms
 """
 import argparse
@@ -41,6 +43,13 @@ def build(args):
             if args.value is None:
                 sys.exit("soil angle needs a value in degrees, e.g. soil angle 90")
             body["deg"] = int(args.value)
+    elif args.target == "camera":
+        if args.action == "center":
+            body = {"center": True}
+        else:
+            body = {"pan": int(args.action)}
+            if args.value is not None:
+                body["tilt"] = int(args.value)
     else:  # buzzer
         body = {"ms": int(args.action)}
     return body
@@ -48,9 +57,9 @@ def build(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("target", choices=["pump", "motor", "soil", "buzzer"])
-    p.add_argument("action", help="pump: on/off; motor: forward/backward/left/right/stop; soil: sample/down/up/angle; buzzer: ms")
-    p.add_argument("value", nargs="?", help="seconds (pump/motor) or degrees (soil angle)")
+    p.add_argument("target", choices=["pump", "motor", "soil", "camera", "buzzer"])
+    p.add_argument("action", help="pump: on/off; motor: forward/backward/left/right/stop; soil: sample/down/up/angle; camera: pan degrees or center; buzzer: ms")
+    p.add_argument("value", nargs="?", help="seconds (pump/motor), degrees (soil angle), or tilt degrees (camera)")
     p.add_argument("--speed", type=int, default=180, help="motor PWM 0-255 (default 180)")
     p.add_argument("--node", default=cfg.NODE_ID)
     p.add_argument("--timeout", type=float, default=5.0, help="seconds to wait for the ack")
