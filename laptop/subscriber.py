@@ -4,7 +4,10 @@ Run (inside the farenv venv, with Mosquitto running):
     python subscriber.py
 
 Tables in farm.db:
-    sensor_readings  one row per sensor message (farm/<node>/sensors)
+    sensor_readings  one row per environment message (farm/<node>/sensors).
+                     soil_raw / soil_pct here repeat the LAST probe sample;
+                     use soil_samples for real soil measurements.
+    soil_samples     one row per servo-probe soil sample (farm/<node>/soil)
     events           node status (online/offline) and command acks
 """
 import json
@@ -33,6 +36,18 @@ CREATE TABLE IF NOT EXISTS sensor_readings (
     raw_json      TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_readings_node_time ON sensor_readings(node, received_at);
+
+CREATE TABLE IF NOT EXISTS soil_samples (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at   TEXT    NOT NULL,
+    node          TEXT    NOT NULL,
+    soil_raw      INTEGER,
+    soil_pct      INTEGER,
+    spread        INTEGER,                  -- max-min of the averaged readings
+    sample_trigger TEXT,                    -- 'auto' or 'command'
+    raw_json      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_soil_node_time ON soil_samples(node, received_at);
 
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,8 +99,20 @@ def handle(db, topic, payload_bytes):
         db.commit()
         light = data.get("light_lux", data.get("light_raw"))
         print(f"[{ts}] {node}  T={data.get('temperature_c')}C  H={data.get('humidity_pct')}%  "
-              f"soil={data.get('soil_pct')}%  light={light}  pump={'ON' if data.get('pump_on') else 'off'}  "
+              f"light={light}  probe={data.get('probe')}  pump={'ON' if data.get('pump_on') else 'off'}  "
               f"motor={data.get('motor')}")
+    elif kind == "soil":
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            print(f"[{ts}] {node}: bad soil JSON ignored: {text!r}", file=sys.stderr)
+            return
+        db.execute("INSERT INTO soil_samples (received_at, node, soil_raw, soil_pct, spread, sample_trigger, raw_json) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (ts, node, data.get("soil_raw"), data.get("soil_pct"), data.get("spread"),
+                    data.get("trigger"), text))
+        db.commit()
+        print(f"[{ts}] {node}  SOIL SAMPLE ({data.get('trigger')}): {data.get('soil_pct')}%  raw={data.get('soil_raw')}")
     elif kind in ("status", "ack"):
         db.execute("INSERT INTO events (received_at, node, kind, payload) VALUES (?, ?, ?, ?)",
                    (ts, node, kind, text))
@@ -103,7 +130,7 @@ def main():
             return
         print(f"Connected to {cfg.MQTT_HOST}:{cfg.MQTT_PORT}, logging to {cfg.DB_PATH}")
         # (Re)subscribe on every connect so a broker restart is survived.
-        client.subscribe([("farm/+/sensors", 1), ("farm/+/status", 1), ("farm/+/ack", 1)])
+        client.subscribe([("farm/+/sensors", 1), ("farm/+/soil", 1), ("farm/+/status", 1), ("farm/+/ack", 1)])
 
     def on_disconnect(client, userdata, flags, reason_code, properties):
         print(f"Disconnected ({reason_code}), retrying...", file=sys.stderr)

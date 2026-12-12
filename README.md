@@ -8,8 +8,8 @@ working offline on the local network.
 
 | Path | Contents |
 |---|---|
-| `esp32/esp32_sensor_node/` | ESP32 sketch: DHT22, soil moisture, light sensor, pump relay, L298N motors, buzzer over MQTT |
-| `laptop/` | Mosquitto config and Python scripts: SQLite logger, command sender, simulated node |
+| `esp32/esp32_sensor_node/` | ESP32 DevKit sketch: DHT22, light, servo-lifted soil probe, 4-wheel L298N drive, pump, buzzer over MQTT |
+| `laptop/` | Mosquitto config and Python scripts: SQLite logger, drive window with ESP32-CAM video, command sender, simulated node |
 | `docs/` | Setup guides |
 
 ## Getting started
