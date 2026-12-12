@@ -1,0 +1,9 @@
+# Plant + disease detection (install inside farenv):  pip install -r vision/requirements.txt
+tensorflow>=2.16          # training (CPU is fine)
+opencv-python>=4.8
+numpy
+pillow
+matplotlib
+scikit-learn
+paho-mqtt>=2.0
+ai-edge-litert            # optional: fast TFLite runtime; detector falls back to TensorFlow without it

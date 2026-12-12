@@ -10,6 +10,7 @@ working offline on the local network.
 |---|---|
 | `esp32/esp32_sensor_node/` | ESP32 sketch: DHT22, soil moisture, light sensor, pump relay, L298N motors, buzzer over MQTT |
 | `laptop/` | Mosquitto config and Python scripts: SQLite logger, command sender, simulated node |
+| `laptop/vision/` | Plant + disease detection: MobileNetV2 training on PlantVillage, ESP32-CAM detector, MQTT vision node ([guide](laptop/vision/README.md)) |
 | `docs/` | Setup guides |
 
 ## Getting started
