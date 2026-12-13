@@ -43,6 +43,26 @@
 // 1 = probe VCC wired to GPIO32 and switched on only while sampling, 0 = VCC on 3.3V.
 #define SOIL_POWER_SWITCHED   1
 
+// ---- Soil EC rods (steel + copper, lowered by a relay under the chassis) ----
+#define USE_EC                1
+// 0 = read through the PH-4502C board (Po pin). Works with what you built, but it
+//     measures the voltage the two metals make in the soil, not conductance:
+//     a relative reading that drifts. Laptop calibration turns it into a rough uS/cm.
+// 1 = AC excitation straight from the ESP32 (no PH-4502C): real conductance,
+//     calibrates properly to uS/cm. Wiring in docs/sprint2-mqtt.md.
+#define EC_MODE               0
+#define EC_RELAY_ACTIVE_LOW   1      // most blue relay boards switch ON with a LOW input
+#define EC_LOWER_MS           1500   // time for the relay mechanism to push the rods into the soil
+#define EC_SAMPLES            20     // readings averaged per sample
+#define EC_DIVIDER_RATIO      1.5    // EC_MODE 0: Po -> 10k -> GPIO36 -> 20k -> GND  gives (10k+20k)/20k = 1.5
+#define EC_SERIES_OHMS        1000   // EC_MODE 1: resistor between GPIO5 and rod A
+// PH-4502C T1 temperature output (on GPIO39 through the same kind of divider).
+// 0 = use the DHT22 air temperature for EC temperature correction instead.
+#define EC_USE_T1             0
+#define EC_T1_DIVIDER_RATIO   1.5
+#define EC_T1_MV_PER_C        10.0   // check against a thermometer: T1 mV at two temperatures
+#define EC_T1_OFFSET_MV       0.0
+
 // ---- Camera pan/tilt servos (degrees) ----
 // Find the values with: python send_command.py camera 90 90
 #define CAM_PAN_CENTER        90     // camera looking straight ahead

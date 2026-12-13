@@ -17,6 +17,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
+import ec_calibration
 import farm_config as cfg
 
 SCHEMA = """
@@ -46,6 +47,10 @@ CREATE TABLE IF NOT EXISTS soil_samples (
     soil_pct      INTEGER,
     spread        INTEGER,                  -- max-min of the averaged readings
     sample_trigger TEXT,                    -- 'auto' or 'command'
+    ec_mode       TEXT,                     -- 'galvanic' (PH-4502C) or 'ac'
+    ec_raw        REAL,                     -- Po mV or conductance uS, as sent by the ESP32
+    ec_temp_c     REAL,
+    ec_us_cm      REAL,                     -- uS/cm at 25 C with the calibration of the time (NULL = uncalibrated)
     raw_json      TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_soil_node_time ON soil_samples(node, received_at);
@@ -82,10 +87,22 @@ READING_FIELDS = ["temperature_c", "humidity_pct", "soil_raw", "soil_pct",
                   "light_raw", "light_lux", "pump_on", "motor", "rssi", "uptime_s"]
 
 
+# Columns added after the first release; added to an existing farm.db on start.
+MIGRATIONS = {
+    "soil_samples": [("ec_mode", "TEXT"), ("ec_raw", "REAL"), ("ec_temp_c", "REAL"), ("ec_us_cm", "REAL")],
+    "vision": [("status", "TEXT"), ("category", "TEXT")],
+}
+
+
 def open_db(path):
     db = sqlite3.connect(path, check_same_thread=False)
     db.execute("PRAGMA journal_mode=WAL")   # lets a dashboard read while we write
     db.executescript(SCHEMA)
+    for table, cols in MIGRATIONS.items():
+        have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for name, typ in cols:
+            if name not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
     db.commit()
     return db
 
@@ -127,12 +144,16 @@ def handle(db, topic, payload_bytes):
         except json.JSONDecodeError:
             print(f"[{ts}] {node}: bad soil JSON ignored: {text!r}", file=sys.stderr)
             return
-        db.execute("INSERT INTO soil_samples (received_at, node, soil_raw, soil_pct, spread, sample_trigger, raw_json) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ec = ec_calibration.to_ec25(data.get("ec_raw"), data.get("ec_temp_c"))
+        db.execute("INSERT INTO soil_samples (received_at, node, soil_raw, soil_pct, spread, sample_trigger, "
+                   "ec_mode, ec_raw, ec_temp_c, ec_us_cm, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (ts, node, data.get("soil_raw"), data.get("soil_pct"), data.get("spread"),
-                    data.get("trigger"), text))
+                    data.get("trigger"), data.get("ec_mode"), data.get("ec_raw"), data.get("ec_temp_c"), ec, text))
         db.commit()
-        print(f"[{ts}] {node}  SOIL SAMPLE ({data.get('trigger')}): {data.get('soil_pct')}%  raw={data.get('soil_raw')}")
+        ec_text = ""
+        if "ec_raw" in data:
+            ec_text = f"  EC={ec} uS/cm" if ec is not None else f"  EC raw={data['ec_raw']} (uncalibrated)"
+        print(f"[{ts}] {node}  SOIL SAMPLE ({data.get('trigger')}): {data.get('soil_pct')}%  raw={data.get('soil_raw')}{ec_text}")
     elif kind == "vision":
         try:
             d = json.loads(text)
