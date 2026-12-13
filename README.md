@@ -10,6 +10,7 @@ working offline on the local network.
 |---|---|
 | `esp32/esp32_sensor_node/` | ESP32 DevKit sketch: DHT22, servo-lifted soil probe, camera pan/tilt, 4-wheel L298N drive, optional ultrasonic, pump, buzzer |
 | `laptop/` | The rover's brain: Mosquitto config, SQLite logger, drive window, autopilot, plant/disease vision, command sender, simulator |
+| `laptop/vision/` | Plant + disease detection: MobileNetV2 training on PlantVillage, ESP32-CAM detector, MQTT vision node ([guide](laptop/vision/README.md)) |
 | `docs/` | Setup guides |
 
 ## Getting started

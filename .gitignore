@@ -4,3 +4,5 @@ laptop/captures/
 __pycache__/
 *.pyc
 passwd
+laptop/vision/models/
+laptop/vision/field_photos/
