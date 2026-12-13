@@ -1,1 +1,3 @@
 paho-mqtt>=2.0
+opencv-python>=4.8   # drive.py only
+numpy

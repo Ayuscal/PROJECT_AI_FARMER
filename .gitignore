@@ -1,5 +1,6 @@
 esp32/esp32_sensor_node/config.h
 laptop/farm.db*
+laptop/captures/
 __pycache__/
 *.pyc
 passwd
