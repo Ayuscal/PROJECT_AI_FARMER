@@ -45,8 +45,8 @@
 
 // ---- DS18B20 waterproof soil temperature probe ----
 #define USE_DS18B20           1      // data on GPIO5 with a 4.7k pull-up to 3.3V
-// 1 = the DS18B20 has its own servo (GPIO22); 0 = it is fixed to the moisture probe's arm
-#define TEMP_SERVO_SEPARATE   1
+// 0 = the DS18B20 is fixed to the moisture probe's arm (one servo lowers both); 1 = it has its own servo on GPIO22
+#define TEMP_SERVO_SEPARATE   0
 // Find these with: python send_command.py soil angle 90 --servo temp
 #define TEMP_SERVO_UP_DEG     10     // probe lifted clear of the ground
 #define TEMP_SERVO_DOWN_DEG   100    // probe pushed into the soil

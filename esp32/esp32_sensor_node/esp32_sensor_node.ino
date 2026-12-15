@@ -64,7 +64,7 @@
   #define USE_DS18B20 1
 #endif
 #ifndef TEMP_SERVO_SEPARATE
-  #define TEMP_SERVO_SEPARATE 1
+  #define TEMP_SERVO_SEPARATE 0
 #endif
 #ifndef TEMP_SERVO_UP_DEG
   #define TEMP_SERVO_UP_DEG 10

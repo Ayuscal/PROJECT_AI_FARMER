@@ -45,7 +45,7 @@ Two boards, two jobs:
 | L298N | IN1 / IN2 | GPIO27 / GPIO14 | Left wheels direction |
 | L298N | IN3 / IN4 | GPIO16 / GPIO17 | Right wheels direction |
 | L298N | ENB | GPIO33 | Right wheels speed. Remove the ENB jumper |
-| Servo (lowers DS18B20) | signal | GPIO22 | 5V servo supply. If the DS18B20 is fixed to the moisture probe's arm instead, set `TEMP_SERVO_SEPARATE 0` and leave this out |
+| Servo (separate DS18B20 arm, optional) | signal | GPIO22 | Not needed on your rover: the DS18B20 is fixed to the moisture probe's arm, so one servo lowers both (`TEMP_SERVO_SEPARATE 0`, the default). Only for a second arm, with `TEMP_SERVO_SEPARATE 1` |
 | DS18B20 waterproof probe | yellow (data) | GPIO5 | **4.7 kΩ resistor from data to 3.3V** (required). Red to 3.3V, black to GND. Some probes use white for data |
 | Relay (pump) | IN | GPIO26 | Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
 | Buzzer | + | GPIO23 | Use a transistor if it's a large buzzer |
@@ -61,11 +61,11 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | Supply | Feeds |
 |---|---|
 | Motor battery (your 4×18650 pack) | L298N `12V` terminal, and the LM2596 buck converter input |
-| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: soil probe, DS18B20 probe, camera pan and tilt |
+| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: probe arm (moisture + DS18B20), camera pan and tilt |
 | Your 12 V → 5 V converter module | ESP32 DevKit `VIN`/`5V` pin, ESP32-CAM `5V`. The sensors run from the DevKit's **3.3V** pin: DHT22, DS18B20 and its 4.7k pull-up, and the soil moisture board (through GPIO32) |
 
 - Join the GNDs of the motor battery, L298N, 5 V supply, servo, relay and ESP32. Without a shared ground, the control signals have no reference and the motors and servo behave randomly.
-- Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls, and four can stall at once, so the LM2596 needs about 2 A: give it a heatsink if it gets hot. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
+- Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls, and three can stall at once, so the LM2596 needs about 2 A: give it a heatsink if it gets hot. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
 - Check your 12 V → 5 V module's input rating against the pack: a 4S pack reaches 16.8 V when full. Most of these modules take up to 24 V, but some are made for 12 V only.
 - The ESP32-CAM browns out (random resets, "Brownout detector was triggered") on a weak 5 V. Feed it from the 5 V module with short, thick wires, never from the DevKit's 3.3V pin.
 - Don't feed 5 V into the DevKit's `VIN` and plug in USB at the same time on cheap boards without a protection diode. Unplug one, or upload with the battery off.
@@ -94,10 +94,10 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 ### How a soil sample works
 
 1. Wheels stop (a sample never starts while driving; an automatic one waits until the rover is still).
-2. Both servos turn down at the same time (`SERVO_DOWN_DEG` and `TEMP_SERVO_DOWN_DEG`): the moisture probe and the DS18B20 go into the soil (`SERVO_MOVE_MS`).
+2. The probe servo turns to `SERVO_DOWN_DEG` and pushes the moisture probe and the DS18B20 (on the same arm) into the soil (`SERVO_MOVE_MS`).
 3. Wait `SOIL_SETTLE_MS` for the readings to settle. The DS18B20 starts measuring now; it needs 0.75 s, and a probe that was in the sun takes a minute or more to cool to the true soil temperature, so for accurate soil temperature raise `SOIL_SETTLE_MS` to 30000 or more.
 4. Average `SOIL_SAMPLES` moisture readings, read the DS18B20, and publish both on `farm/node1/soil`. A large `spread` means poor contact with the soil.
-5. Both servos return up and the wheels unlock.
+5. The arm returns up and the wheels unlock.
 
 This runs every `SOIL_AUTO_INTERVAL_S` (10 minutes by default; set 0 for command only) and whenever you send `soil sample`.
 
