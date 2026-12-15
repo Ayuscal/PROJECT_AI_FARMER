@@ -251,7 +251,15 @@ Typical soil EC for reference (soil water, µS/cm): under 400 is low in nutrient
 ```powershell
 python dashboard.py            # open http://localhost:8050
 python dashboard.py --host 0.0.0.0    # also from your phone: http://<laptop-ip>:8050
+python dashboard.py --cam http://10.209.250.161    # add the rover camera (use your ESP32-CAM's IP)
 ```
+**Rover camera panel.** With `--cam` (or set it once per PowerShell window: `$env:CAM_BASE="http://<cam-ip>"`), the dashboard shows what the rover sees, between the tiles and the charts. It has three modes:
+- **Snapshots** (default): `dashboard.py` fetches a photo from the camera's `/capture` about once a second and passes it to the page. It works alongside `drive.py`'s live window, and from your phone too.
+- **Live video**: the page connects straight to the camera's `:81/stream` for smooth video. The stock CameraWebServer sketch serves **one** live viewer at a time, so close `drive.py`'s window (or any browser tab showing the stream) first. Your phone must be on the same WiFi as the camera.
+- **Off**: stops loading pictures. Do this while `autopilot.py` runs if its snapshots get slow, because the camera handles one picture request at a time.
+
+You can give `--cam` as `10.209.250.161`, `http://10.209.250.161` or `http://10.209.250.161:81/stream`: all of them work.
+
 It needs `subscriber.py` running, because that's what fills `farm.db`. The dashboard shows the latest soil moisture, soil temperature, soil EC, air temperature, humidity and rover state. It has charts of soil moisture, soil temperature and soil EC for each sample, plus air temperature and humidity over time (6 h, 24 h, 7 days or 30 days). It also lists the last soil samples and shows the plants the camera found, with their photos. Hover over a chart to read exact values. Until you calibrate, the EC chart shows the raw value and says "uncalibrated". The page updates itself every 5 seconds, and nothing is loaded from the internet. For `--host 0.0.0.0`, allow port 8050 through the Windows firewall the same way as port 1883.
 
 ### No hardware handy?

@@ -77,6 +77,11 @@
   .plant img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: var(--grid); }
   .plant div { padding: 6px 8px; }
   .lower { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
+  .cam-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .cam-view { margin-top: 10px; background: var(--grid); border-radius: 8px; overflow: hidden;
+              display: flex; align-items: center; justify-content: center; min-height: 120px; }
+  .cam-view img { display: block; width: 100%; max-height: 480px; object-fit: contain; background: #000; }
+  .cam-section { margin-bottom: 16px; }
   .banner { background: var(--surface-1); border: 1px solid var(--border); border-left: 4px solid var(--warning);
             border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; display: none; }
 </style>
@@ -88,7 +93,7 @@
     <span class="pill" id="status"><span class="dot"></span><span>Rover status unknown</span></span>
     <span class="sub" id="updated"></span>
     <span class="spacer"></span>
-    <div class="range" role="group" aria-label="Time range">
+    <div class="range" role="group" aria-label="Time range" id="time-range">
       <button data-hours="6">6 h</button><button data-hours="24" aria-pressed="true">24 h</button><button data-hours="168">7 days</button><button data-hours="720">30 days</button>
     </div>
   </header>
@@ -102,6 +107,17 @@
     <div class="tile"><div class="label">Air temperature</div><div class="value" id="t-temp">-</div><div class="sub">DHT22</div></div>
     <div class="tile"><div class="label">Air humidity</div><div class="value" id="t-hum">-</div><div class="sub">DHT22</div></div>
     <div class="tile"><div class="label">Rover</div><div class="value" id="t-rover" style="font-size:18px">-</div><div class="sub" id="t-rover-sub"></div></div>
+  </section>
+
+  <section class="card cam-section" aria-label="Rover camera">
+    <div class="cam-head">
+      <div><h2>Rover camera</h2><div class="sub" id="cam-sub">ESP32-CAM</div></div>
+      <span class="spacer"></span>
+      <div class="range" role="group" aria-label="Camera mode" id="cam-mode">
+        <button data-mode="snap" aria-pressed="true">Snapshots</button><button data-mode="live">Live video</button><button data-mode="off">Off</button>
+      </div>
+    </div>
+    <div class="cam-view" id="cam-view"><div class="sub" id="cam-msg">Loading camera…</div></div>
   </section>
 
   <section class="charts">
@@ -307,16 +323,64 @@ function render(data) {
   if (!data.vision.length) { const d = document.createElement("div"); d.className = "sub"; d.textContent = "No plants seen yet. Run autopilot.py or vision_node.py."; pl.append(d); }
 }
 
+// ---- rover camera ----
+// Snapshots come through dashboard.py (/cam.jpg -> ESP32-CAM /capture), one at a time.
+// Live video connects the browser straight to the camera's :81/stream, which allows one viewer.
+let cam, camMode = "snap", camGen = 0, camTimer = null;
+function camMessage(text) {
+  const view = $("cam-view"); view.textContent = "";
+  const d = document.createElement("div"); d.className = "sub"; d.style.padding = "40px 12px"; d.textContent = text;
+  view.append(d);
+}
+function camImage() {
+  const view = $("cam-view");
+  let img = view.querySelector("img");
+  if (!img) { view.textContent = ""; img = document.createElement("img"); img.alt = "Rover camera view"; view.append(img); }
+  return img;
+}
+function camStart() {
+  const gen = ++camGen;
+  clearTimeout(camTimer);
+  const old = $("cam-view").querySelector("img");
+  if (old) old.src = "";                       // drop the live stream so the camera frees it
+  if (!cam) { camMessage("No camera set. Start dashboard.py with --cam http://<esp32-cam-ip> (or set CAM_BASE)."); setText($("cam-sub"), "ESP32-CAM"); return; }
+  setText($("cam-sub"), cam.base);
+  if (camMode === "off") { camMessage("Camera paused."); return; }
+  if (camMode === "live") {
+    const img = camImage();
+    img.onerror = () => { if (gen === camGen) camMessage("Live video not available. The camera may be off, or drive.py (or another tab) already has the stream: it serves one viewer. Try Snapshots."); };
+    img.onload = null;
+    img.src = cam.stream;
+    return;
+  }
+  const next = () => {
+    if (gen !== camGen) return;
+    if (document.hidden) { camTimer = setTimeout(next, 1000); return; }
+    const probe = new Image();
+    probe.onload = () => { if (gen !== camGen) return; const img = camImage(); img.onerror = null; img.src = probe.src; setText($("cam-sub"), `${cam.base} · snapshot ${new Date().toLocaleTimeString()}`); camTimer = setTimeout(next, 1000); };
+    probe.onerror = () => { if (gen !== camGen) return; camMessage(`Camera not answering at ${cam.base}. Is the ESP32-CAM on and on the same WiFi? Retrying…`); camTimer = setTimeout(next, 3000); };
+    probe.src = `/cam.jpg?t=${Date.now()}`;
+  };
+  next();
+}
+document.querySelectorAll("#cam-mode button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#cam-mode button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  camMode = b.dataset.mode; camStart();
+}));
+
 async function refresh() {
   try {
     const r = await fetch(`/api/data?hours=${hours}`);
-    render(await r.json());
+    const data = await r.json();
+    const camKey = JSON.stringify(data.cam || null);
+    if (camKey !== JSON.stringify(cam)) { cam = data.cam || null; camStart(); }
+    render(data);
   } catch (e) {
     const b = $("banner"); b.style.display = "block"; b.textContent = "Can't reach dashboard.py. Is it still running?";
   }
 }
-document.querySelectorAll(".range button").forEach(b => b.addEventListener("click", () => {
-  document.querySelectorAll(".range button").forEach(x => x.setAttribute("aria-pressed", x === b));
+document.querySelectorAll("#time-range button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#time-range button").forEach(x => x.setAttribute("aria-pressed", x === b));
   hours = +b.dataset.hours; refresh();
 }));
 window.addEventListener("resize", () => last && render(last));

@@ -6,6 +6,12 @@ with their photos. The page refreshes itself every 5 seconds.
 
     python dashboard.py                    # then open http://localhost:8050
     python dashboard.py --host 0.0.0.0     # also reachable from a phone on the same WiFi
+    python dashboard.py --cam http://192.168.1.60   # add the rover camera (or set CAM_BASE)
+
+The camera panel shows snapshots from the ESP32-CAM's /capture (fetched by this
+server, about one per second), or the live :81/stream on request. The stock
+camera sketch serves one live stream at a time, so close drive.py's window
+before switching the dashboard to live video.
 
 Only Python's standard library is used; no install needed.
 """
@@ -13,6 +19,10 @@ import argparse
 import json
 import os
 import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -24,6 +34,36 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "dashboard.html")
 CAPTURES = os.path.realpath(os.path.join(HERE, "captures"))
 MAX_POINTS = 400
+
+CAM = None          # {"base": "http://ip", "stream": "http://ip:81/stream"} once --cam is given
+_cam_lock = threading.Lock()
+_cam_frame = (0.0, None)   # (time fetched, jpeg bytes), shared by every open browser tab
+
+
+def cam_urls(url):
+    """Accept http://ip, ip, http://ip/ or http://ip:81/stream and return the base and stream URLs."""
+    url = url.strip()
+    if not url:
+        return None
+    u = urlparse(url if "://" in url else "http://" + url)
+    if not u.hostname:
+        raise ValueError(f"can't read a camera address from {url!r}")
+    port = "" if u.port in (None, 80, 81) else f":{u.port}"
+    base = f"{u.scheme}://{u.hostname}{port}"
+    return {"base": base, "stream": f"{u.scheme}://{u.hostname}:81/stream"}
+
+
+def cam_snapshot(max_age=0.8):
+    """Latest JPEG from the ESP32-CAM's /capture, reused for max_age seconds."""
+    global _cam_frame
+    with _cam_lock:
+        t, jpg = _cam_frame
+        if jpg and time.monotonic() - t < max_age:
+            return jpg
+        with urllib.request.urlopen(CAM["base"] + "/capture", timeout=4) as r:
+            jpg = r.read()
+        _cam_frame = (time.monotonic(), jpg)
+        return jpg
 
 
 def connect():
@@ -128,6 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/data":
                 hours = max(1, min(24 * 30, int(qs.get("hours", ["24"])[0])))
                 data = gather(qs.get("node", [cfg.NODE_ID])[0], hours)
+                data["cam"] = CAM
                 self._send(200, json.dumps(data).encode(), "application/json")
             elif url.path == "/image":
                 path = image_path(int(qs.get("id", ["0"])[0]))
@@ -136,6 +177,14 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 with open(path, "rb") as f:
                     self._send(200, f.read(), "image/jpeg")
+            elif url.path == "/cam.jpg":
+                if not CAM:
+                    self._send(404, b"no camera: start dashboard.py with --cam http://<cam-ip>", "text/plain")
+                    return
+                try:
+                    self._send(200, cam_snapshot(), "image/jpeg")
+                except (urllib.error.URLError, OSError) as e:
+                    self._send(502, f"camera not answering: {e}".encode(), "text/plain")
             else:
                 self._send(404, b"not found", "text/plain")
         except (ValueError, sqlite3.Error) as e:
@@ -149,10 +198,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8050)
+    p.add_argument("--cam", default=os.getenv("CAM_BASE", ""), help="ESP32-CAM address, e.g. http://192.168.1.60")
     args = p.parse_args()
+    global CAM
+    try:
+        CAM = cam_urls(args.cam)
+    except ValueError as e:
+        p.error(str(e))
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Dashboard: http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
           f"  (reading {cfg.DB_PATH})")
+    print(f"Camera: {CAM['base']}" if CAM else "Camera: none (add --cam http://<cam-ip> to show the rover's view)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
