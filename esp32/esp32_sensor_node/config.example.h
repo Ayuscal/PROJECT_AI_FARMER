@@ -46,11 +46,11 @@
 
 // ---- DS18B20 waterproof soil temperature probe ----
 #define USE_DS18B20           1      // data on GPIO5 (wired straight to the DevKit), 4.7k pull-up to 3.3V
-// 0 = the DS18B20 is fixed to the moisture probe's arm (one servo lowers both); 1 = it has its own servo on GPIO22
-#define TEMP_SERVO_SEPARATE   0
+// 1 = servo 2 on GPIO22 lowers the DS18B20 and the EC rods (your rover); 0 = the DS18B20 rides on the moisture probe's arm
+#define TEMP_SERVO_SEPARATE   1
 // Find these with: python send_command.py soil angle 90 --servo temp
-#define TEMP_SERVO_UP_DEG     10     // probe lifted clear of the ground
-#define TEMP_SERVO_DOWN_DEG   100    // probe pushed into the soil
+#define TEMP_SERVO_UP_DEG     10     // DS18B20 + EC rods lifted clear of the ground
+#define TEMP_SERVO_DOWN_DEG   100    // DS18B20 + EC rods pushed into the soil
 
 // ---- Soil EC (conductivity) rods ----
 #define USE_EC                1
@@ -60,8 +60,8 @@
 // 1 = AC excitation straight from the ESP32 (no PH-4502C): real conductance,
 //     calibrates properly. Rod A via 1k to GPIO26 and to GPIO36, rod B to GPIO15.
 #define EC_MODE               0
-// 1 = a relay on GPIO22 pushes the rods down; 0 = the rods ride on the probe arm
-#define EC_USE_RELAY          1
+// 0 = the rods ride on servo 2's arm with the DS18B20 (your rover); 1 = a relay on GPIO22 pushes them down (not with servo 2)
+#define EC_USE_RELAY          0
 #define EC_RELAY_ACTIVE_LOW   1      // most blue relay boards switch ON with a LOW input
 #define EC_LOWER_MS           1500   // time for the relay mechanism to push the rods into the soil
 #define EC_SAMPLES            20     // readings averaged per sample

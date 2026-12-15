@@ -37,7 +37,7 @@ Two boards, two jobs:
 | DHT22 | DATA | GPIO4 | 10k pull-up to 3.3V if the module has none. VCC 3.3V |
 | Soil moisture probe | AO | GPIO34 | Must be an ADC1 pin (GPIO32 to 39). VCC 3.3V |
 | LDR divider (optional) | middle point | GPIO35 | Not on your rover. `USE_LDR 1` if you add one. Or BH1750: SDA GPIO21, SCL GPIO22 |
-| Servo (lifts soil probe) | signal (orange/yellow) | GPIO18 | Red and brown wires go to the **separate 5V supply**, see Power |
+| Servo 1 (lowers the soil moisture probe) | signal (orange/yellow) | GPIO18 | Red and brown wires go to the **separate 5V supply**, see Power |
 | Pan servo (camera side to side) | signal | GPIO19 | 5V supply, same as above |
 | Tilt servo (camera up/down) | signal | GPIO13 | 5V supply, same as above |
 | Soil probe board (HW-103) | VCC | GPIO32 | Powers the probe only while sampling, so the fork doesn't corrode (`SOIL_POWER_SWITCHED 1`). Use AO, not DO |
@@ -46,8 +46,7 @@ Two boards, two jobs:
 | L298N | IN1 / IN2 | GPIO27 / GPIO14 | Left wheels direction |
 | L298N | IN3 / IN4 | GPIO16 / GPIO17 | Right wheels direction |
 | L298N | ENB | GPIO33 | Right wheels speed. Remove the ENB jumper |
-| Servo (separate DS18B20 arm, optional) | signal | GPIO22 | Not needed on your rover: the DS18B20 is fixed to the moisture probe's arm, so one servo lowers both (`TEMP_SERVO_SEPARATE 0`, the default). Only for a second arm, with `TEMP_SERVO_SEPARATE 1` |
-| Relay (EC rods down) | IN | GPIO22 | Energised = rods pushed into the soil. Leave out with `EC_USE_RELAY 0` (rods on the probe arm) |
+| Servo 2 (lowers the DS18B20 + EC rods) | signal | GPIO22 | The DS18B20 and the steel/copper EC rods ride on this arm (`TEMP_SERVO_SEPARATE 1`, `EC_USE_RELAY 0`). Red and brown to the servo 5V supply. No relay |
 | PH-4502C | Po | GPIO36 (VP) | **Through a divider**: Po → 10k → GPIO36 → 20k → GND. Board VCC 5V (from the 12 V → 5 V module), GND to common ground. See *Soil EC* below |
 | DS18B20 waterproof probe | yellow (data) | GPIO5 | **Wire it straight to the DevKit, not through the PH-4502C's T2 header.** Red to 3.3V, black to GND, and a **4.7 kΩ resistor from GPIO5 to 3.3V** (required). Some probes use white for data |
 | Relay (pump, optional) | IN | GPIO26 | Not on your rover: set `USE_PUMP 1` if you add one. Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
@@ -64,11 +63,11 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | Supply | Feeds |
 |---|---|
 | Motor battery (your 4×18650 pack) | L298N `12V` terminal, and the LM2596 buck converter input |
-| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: probe arm (moisture + DS18B20), camera pan and tilt |
+| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: servo 1 (moisture), servo 2 (DS18B20 + EC rods), camera pan and tilt |
 | Your 12 V → 5 V converter module | ESP32 DevKit `VIN`/`5V` pin, ESP32-CAM `5V`. Also the PH-4502C's `V+`. The DevKit's **3.3V** pin feeds the DHT22, the DS18B20 and its 4.7k pull-up on GPIO5, and the soil moisture board (through GPIO32). USB is only for flashing: unplug the 5 V feed first, or the battery |
 
 - Join the GNDs of the motor battery, L298N, 5 V supply, servo, relay and ESP32. Without a shared ground, the control signals have no reference and the motors and servo behave randomly.
-- Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls, and three can stall at once, so the LM2596 needs about 2 A: give it a heatsink if it gets hot. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
+- Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls. With four servos (both probe servos push into the soil at the same moment while the camera servos hold their position), that's up to about 2.8 A, so use an LM2596 module rated **3 A** and give it a heatsink. If the probe servos stall in hard soil, use MG90S (metal gear) servos for the two probe arms. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
 - Check your 12 V → 5 V module's input rating against the pack: a 4S pack reaches 16.8 V when full. Most of these modules take up to 24 V, but some are made for 12 V only.
 - The ESP32-CAM browns out (random resets, "Brownout detector was triggered") on a weak 5 V. Feed it from the 5 V module with short, thick wires, never from the DevKit's 3.3V pin.
 - Don't feed 5 V into the DevKit's `VIN` and plug in USB at the same time on cheap boards without a protection diode. Unplug one, or upload with the battery off.
@@ -97,10 +96,10 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 ### How a soil sample works
 
 1. Wheels stop (a sample never starts while driving; an automatic one waits until the rover is still).
-2. The probe servo turns to `SERVO_DOWN_DEG` and pushes the moisture probe and the DS18B20 (on the same arm) into the soil, while the relay pushes the EC rods down. The sketch waits for whichever is slower (`SERVO_MOVE_MS` or `EC_LOWER_MS`).
+2. Servo 1 turns to `SERVO_DOWN_DEG` and pushes the moisture probe into the soil. At the same time servo 2 turns to `TEMP_SERVO_DOWN_DEG` and pushes in the DS18B20 and the EC rods. The sketch waits `SERVO_MOVE_MS`.
 3. Wait `SOIL_SETTLE_MS` for the readings to settle. The DS18B20 starts measuring now; it needs 0.75 s, and a probe that was in the sun takes a minute or more to cool to the true soil temperature, so for accurate soil temperature raise `SOIL_SETTLE_MS` to 30000 or more.
 4. Average `SOIL_SAMPLES` moisture readings, read the DS18B20, average `EC_SAMPLES` EC readings, and publish them all on `farm/node1/soil`. A large `spread` means poor contact with the soil.
-5. The arm returns up, the relay releases the rods, and the wheels unlock.
+5. Both arms return up and the wheels unlock.
 
 This runs every `SOIL_AUTO_INTERVAL_S` (10 minutes by default; set 0 for command only) and whenever you send `soil sample`.
 
@@ -164,9 +163,11 @@ You should see `farm/test hello` in the first terminal.
    ```bash
    python send_command.py soil angle 10     # try values until the probe is clear of the ground
    python send_command.py soil angle 100    # try values until the probe is fully in the soil
+   python send_command.py soil angle 10 --servo temp    # same for servo 2 (DS18B20 + EC rods)
+   python send_command.py soil angle 100 --servo temp
    python send_command.py soil up
    ```
-   Put the two angles into `SERVO_UP_DEG` / `SERVO_DOWN_DEG` and re-upload.
+   Put servo 1's angles into `SERVO_UP_DEG` / `SERVO_DOWN_DEG`, servo 2's into `TEMP_SERVO_UP_DEG` / `TEMP_SERVO_DOWN_DEG`, and re-upload.
 6. **Calibrate soil moisture:** `python send_command.py soil down` holds the probe down and adds a live `soil_live_raw` to each sensors message. Note it with the probe in dry air and in a glass of water, put the numbers into `SOIL_RAW_DRY` / `SOIL_RAW_WET`, re-upload, then `soil up`.
 
 ## Step 3: Run the laptop side
@@ -219,7 +220,7 @@ If you'd rather keep it in T2, first measure the board's To pin against G with t
 
 ### Soil EC (conductivity) with the PH-4502C board and steel/copper rods
 
-Each soil sample now reads moisture, soil temperature (DS18B20) and EC together. With `EC_USE_RELAY 1` the relay on GPIO22 pushes the rods down while the servo lowers the probe arm. If you mount the rods on the probe arm instead, set `EC_USE_RELAY 0`.
+Each soil sample now reads moisture, soil temperature (DS18B20) and EC together. On your rover the EC rods ride on servo 2's arm with the DS18B20 (`EC_USE_RELAY 0`), so they go down with every sample. The sketch still supports a relay on GPIO22 (`EC_USE_RELAY 1`), but only when servo 2 isn't fitted.
 
 **What this setup can and can't measure.** EC (electrical conductivity) is how easily current flows through the soil water, so measuring it means pushing a small current through the soil. The PH-4502C doesn't do that. It is a pH amplifier: it only *listens* for a voltage, very sensitively. With a steel rod and a copper rod in damp soil, the two different metals make a small battery, and the board amplifies that battery's voltage. That voltage does rise with the salts in the soil, and with moisture too, so it works as a **relative EC indicator**. But:
 - It drifts as the rods corrode and polarise, and it mixes up moisture, salts and pH. Compare readings taken the same way, not absolute numbers.

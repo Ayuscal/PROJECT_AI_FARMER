@@ -5,13 +5,13 @@
   streams video; the laptop shows that stream and sends drive commands here.
 
   - Publishes temperature, humidity and light to the laptop over WiFi/MQTT.
-  - Samples the soil with two servo-mounted probes: a soil moisture probe and
-    a waterproof DS18B20 temperature probe. Both go down, settle, are read,
-    and come back up. Runs every SOIL_AUTO_INTERVAL_S and on command.
+  - Samples the soil with two servo arms: servo 1 lowers the soil moisture
+    probe, servo 2 lowers the waterproof DS18B20 and the EC rods. Both go
+    down, settle, are read, and come back up. Runs every SOIL_AUTO_INTERVAL_S and on command.
   - Soil EC (conductivity) from two metal rods, read with each soil sample:
     through the PH-4502C board (EC_MODE 0, relative) or directly with AC
-    excitation (EC_MODE 1, real conductance). The rods are lowered by a relay
-    (EC_USE_RELAY 1) or ride on the probe arm (EC_USE_RELAY 0). The laptop
+    excitation (EC_MODE 1, real conductance). The rods ride on servo 2's arm
+    (EC_USE_RELAY 0) or are lowered by a relay (EC_USE_RELAY 1). The laptop
     turns the raw value into uS/cm after calibration (calibrate_ec.py).
   - Drives four wheels through one L298N (left pair on OUT1/OUT2, right pair
     on OUT3/OUT4), plus the pump relay and buzzer.
@@ -69,7 +69,7 @@
   #define USE_DS18B20 1
 #endif
 #ifndef TEMP_SERVO_SEPARATE
-  #define TEMP_SERVO_SEPARATE 0
+  #define TEMP_SERVO_SEPARATE 1
 #endif
 #ifndef USE_EC
   #define USE_EC 1
@@ -78,7 +78,7 @@
   #define EC_MODE 0
 #endif
 #ifndef EC_USE_RELAY
-  #define EC_USE_RELAY 1
+  #define EC_USE_RELAY 0
 #endif
 #ifndef EC_RELAY_ACTIVE_LOW
   #define EC_RELAY_ACTIVE_LOW 1
@@ -141,7 +141,7 @@
 #define PIN_PAN       19     // camera pan servo (side to side)
 #define PIN_TILT      13     // camera tilt servo (up / down)
 #define PIN_SOIL_PWR  32     // powers the soil probe only while reading (SOIL_POWER_SWITCHED)
-#define PIN_TEMP_SERVO 22    // servo that lowers the DS18B20 probe (TEMP_SERVO_SEPARATE)
+#define PIN_TEMP_SERVO 22    // servo 2: lowers the DS18B20 + EC rods (TEMP_SERVO_SEPARATE)
 #define PIN_DS18B20   5      // DS18B20 data, wired straight to the DevKit, 4.7k pull-up to 3.3V (also keeps this boot pin high)
 #define PIN_TRIG      21     // HC-SR04 TRIG (USE_ULTRASONIC)
 #define PIN_ECHO      39     // HC-SR04 ECHO via 1k/2k divider - input-only pin, 3.3V max
