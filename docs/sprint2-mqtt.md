@@ -49,7 +49,7 @@ Two boards, two jobs:
 | Servo (separate DS18B20 arm, optional) | signal | GPIO22 | Not needed on your rover: the DS18B20 is fixed to the moisture probe's arm, so one servo lowers both (`TEMP_SERVO_SEPARATE 0`, the default). Only for a second arm, with `TEMP_SERVO_SEPARATE 1` |
 | Relay (EC rods down) | IN | GPIO22 | Energised = rods pushed into the soil. Leave out with `EC_USE_RELAY 0` (rods on the probe arm) |
 | PH-4502C | Po | GPIO36 (VP) | **Through a divider**: Po → 10k → GPIO36 → 20k → GND. Board VCC 5V (from the 12 V → 5 V module), GND to common ground. See *Soil EC* below |
-| DS18B20 waterproof probe, plugged into the PH-4502C's 3-pin **T2** header | board pin **To** | GPIO5 | The board passes the DS18B20's data wire out on **To**. **Measure To first** (see *DS18B20 through the PH-4502C* below), then add a **4.7 kΩ resistor from GPIO5 to 3.3V**. The probe gets its power from the board's 5 V, so no extra power wires |
+| DS18B20 waterproof probe | yellow (data) | GPIO5 | **Wire it straight to the DevKit, not through the PH-4502C's T2 header.** Red to 3.3V, black to GND, and a **4.7 kΩ resistor from GPIO5 to 3.3V** (required). Some probes use white for data |
 | Relay (pump, optional) | IN | GPIO26 | Not on your rover: set `USE_PUMP 1` if you add one. Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
 | Buzzer | + | GPIO23 | Use a transistor if it's a large buzzer |
 
@@ -65,7 +65,7 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 |---|---|
 | Motor battery (your 4×18650 pack) | L298N `12V` terminal, and the LM2596 buck converter input |
 | LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: probe arm (moisture + DS18B20), camera pan and tilt |
-| Your 12 V → 5 V converter module | ESP32 DevKit `VIN`/`5V` pin, ESP32-CAM `5V`. Also the PH-4502C's `V+` (it powers the DS18B20 in its T2 header). The DevKit's **3.3V** pin feeds the DHT22, the DS18B20's 4.7k pull-up on GPIO5, and the soil moisture board (through GPIO32) |
+| Your 12 V → 5 V converter module | ESP32 DevKit `VIN`/`5V` pin, ESP32-CAM `5V`. Also the PH-4502C's `V+`. The DevKit's **3.3V** pin feeds the DHT22, the DS18B20 and its 4.7k pull-up on GPIO5, and the soil moisture board (through GPIO32). USB is only for flashing: unplug the 5 V feed first, or the battery |
 
 - Join the GNDs of the motor battery, L298N, 5 V supply, servo, relay and ESP32. Without a shared ground, the control signals have no reference and the motors and servo behave randomly.
 - Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls, and three can stall at once, so the LM2596 needs about 2 A: give it a heatsink if it gets hot. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
@@ -211,22 +211,11 @@ Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step
 
 **Disease detection:** train the model once with `laptop/vision/train.py` (see `laptop/vision/README.md`). It ends up in `laptop/vision/models/`. The autopilot picks it up on its own and prints `Disease model: vision/models (...)` at the start. Each plant it sees then gets a plant, a disease, a confidence and a status in the log and the `vision` table. Only `status: ok` counts as a confident result. Until the model exists, the autopilot still runs, finding plants by their green colour only.
 
-### DS18B20 through the PH-4502C
+### Why the DS18B20 skips the PH-4502C board
 
-Your DS18B20 is plugged into the PH-4502C's 3-pin **T2** header, so it gets its power from the board and its data wire comes out on the board's **To** pin. The ESP32 then talks to the DS18B20 through To exactly as if it were wired directly. The sketch doesn't change: it still reads the DS18B20 on GPIO5.
+The PH-4502C has two temperature pins. **T1** is the board's own built-in temperature sensor: it measures the air around the board, not the soil, and the DHT22 already covers air temperature, so leave T1 unconnected. **T2** is the 3-pin header for a DS18B20 probe. You can plug the probe in there, but the board runs on 5 V, and routing the probe's data line through it can put 5 V on an ESP32 pin, which only takes 3.3 V. The DS18B20 needs nothing from the pH board, so wire it straight to the DevKit (see the wiring table) and use the PH-4502C only for the EC rods on Po.
 
-The one risk is that the PH-4502C runs on 5 V, and the ESP32's pins only take 3.3 V. If the board puts its own 5 V pull-up on To, wiring To straight to GPIO5 can damage that pin. So **measure before you connect**:
-
-1. Power the PH-4502C from 5 V with the DS18B20 plugged into T2. **Leave To disconnected from the ESP32.**
-2. Measure from **To** to **G** with your multimeter, then read what you see:
-
-| You measure | What it means | What to do |
-|---|---|---|
-| About 5 V, steady | The board has its own pull-up to 5 V | **Don't** wire To to the ESP32. Unplug the DS18B20 from T2 and wire it straight to the DevKit instead: red to 3.3V, black to GND, data to GPIO5, plus the 4.7k from GPIO5 to 3.3V |
-| Near 0 V, or a small value that jumps around | Nothing pulls the line up: it is the bare DS18B20 data wire | Wire **To → GPIO5**, and add the **4.7k from GPIO5 to 3.3V**. Done |
-| A steady value between about 0.5 and 4.5 V that changes when you hold the probe in your hand | To is an analog temperature voltage, not the DS18B20's data wire | Tell me the readings at room temperature and in your hand, and I'll add an analog mode that reads To on a spare ADC pin |
-
-With To wired, the Serial Monitor shows `DS18B20 not found` at boot if the board isn't passing the data wire through. Soil samples also come back with `soil_temp_c: null`.
+If you'd rather keep it in T2, first measure the board's To pin against G with the board powered and To **not** connected to anything. Wire To to GPIO5 (with the 4.7k to 3.3V) only if it reads near 0 V or jumps around. If it reads a steady 5 V, the board pulls the line up to 5 V. If it reads a steady voltage that changes when you warm the probe, To is an analog output. In either of those cases, wire the probe directly.
 
 ### Soil EC (conductivity) with the PH-4502C board and steel/copper rods
 
@@ -292,7 +281,7 @@ Or open `farm.db` with the free *DB Browser for SQLite*. `received_at` is stored
 | ESP32-CAM keeps restarting, "Brownout detector" | Weak 5 V: power it from the 12 V → 5 V module with short, thick wires |
 | Autopilot never finds plants | Raise the camera tilt toward the plants, or lower `PLANT_MIN_RATIO` in `plant_finder.py` |
 | Autopilot turns away from plants | The pan servo is mounted the other way round: add `--pan-reversed` |
-| DS18B20 reads null or -127 | Missing 4.7 kΩ pull-up between GPIO5 and 3.3V, To not wired to GPIO5, DS18B20 plugged into T2 the wrong way round, or the PH-4502C not powered. Measure To as described in *DS18B20 through the PH-4502C* |
+| DS18B20 reads null or -127 | Missing 4.7 kΩ pull-up between GPIO5 and 3.3V, To not wired to GPIO5, DS18B20 plugged into T2 the wrong way round, or the PH-4502C not powered. Easiest fix: wire the probe straight to the DevKit as in the wiring table |
 | Board won't boot or upload with everything connected | Something wired to a strapping pin (GPIO0, 2, 12, 15), or the DS18B20 pull-up missing on GPIO5 |
 | Commands time out with "No ack" | DevKit offline; check `farm/node1/status` |
 

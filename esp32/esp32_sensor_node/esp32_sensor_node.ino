@@ -142,7 +142,7 @@
 #define PIN_TILT      13     // camera tilt servo (up / down)
 #define PIN_SOIL_PWR  32     // powers the soil probe only while reading (SOIL_POWER_SWITCHED)
 #define PIN_TEMP_SERVO 22    // servo that lowers the DS18B20 probe (TEMP_SERVO_SEPARATE)
-#define PIN_DS18B20   5      // DS18B20 data: PH-4502C pin To (probe in its T2 header), 4.7k pull-up to 3.3V (also keeps this boot pin high)
+#define PIN_DS18B20   5      // DS18B20 data, wired straight to the DevKit, 4.7k pull-up to 3.3V (also keeps this boot pin high)
 #define PIN_TRIG      21     // HC-SR04 TRIG (USE_ULTRASONIC)
 #define PIN_ECHO      39     // HC-SR04 ECHO via 1k/2k divider - input-only pin, 3.3V max
 #define PIN_EC_RELAY  22     // relay that lowers the EC rods (EC_USE_RELAY)
@@ -699,7 +699,7 @@ void setup() {
   soilThermo.begin();
   soilThermo.setResolution(12);          // 0.0625 C steps, 750 ms per reading
   soilThermo.setWaitForConversion(false);
-  if (soilThermo.getDeviceCount() == 0) Serial.println("DS18B20 not found: check PH-4502C To -> GPIO5, the 4.7k pull-up to 3.3V, and that the probe is in T2");
+  if (soilThermo.getDeviceCount() == 0) Serial.println("DS18B20 not found: check the data wire on GPIO5 and the 4.7k pull-up to 3.3V");
 #endif
 #if USE_BH1750
   Wire.begin(21, 22);
