@@ -45,7 +45,7 @@
 #define SOIL_POWER_SWITCHED   1
 
 // ---- DS18B20 waterproof soil temperature probe ----
-#define USE_DS18B20           1      // data on GPIO5 with a 4.7k pull-up to 3.3V
+#define USE_DS18B20           1      // plugged into the PH-4502C's T2 header: board pin To -> GPIO5, 4.7k from GPIO5 to 3.3V
 // 0 = the DS18B20 is fixed to the moisture probe's arm (one servo lowers both); 1 = it has its own servo on GPIO22
 #define TEMP_SERVO_SEPARATE   0
 // Find these with: python send_command.py soil angle 90 --servo temp
