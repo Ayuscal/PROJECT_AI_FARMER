@@ -8,6 +8,11 @@
   - Samples the soil with two servo-mounted probes: a soil moisture probe and
     a waterproof DS18B20 temperature probe. Both go down, settle, are read,
     and come back up. Runs every SOIL_AUTO_INTERVAL_S and on command.
+  - Soil EC (conductivity) from two metal rods, read with each soil sample:
+    through the PH-4502C board (EC_MODE 0, relative) or directly with AC
+    excitation (EC_MODE 1, real conductance). The rods are lowered by a relay
+    (EC_USE_RELAY 1) or ride on the probe arm (EC_USE_RELAY 0). The laptop
+    turns the raw value into uS/cm after calibration (calibrate_ec.py).
   - Drives four wheels through one L298N (left pair on OUT1/OUT2, right pair
     on OUT3/OUT4), plus the pump relay and buzzer.
   - Aims the ESP32-CAM with two servos (pan = side to side, tilt = up/down).
@@ -26,7 +31,7 @@
 
   Topics (NODE_ID = node1 by default):
     farm/node1/sensors     <- every PUBLISH_INTERVAL_MS: environment + robot state
-    farm/node1/soil        <- one message per completed soil sample (moisture + soil temperature)
+    farm/node1/soil        <- one message per completed soil sample (moisture, soil temperature, EC)
     farm/node1/range       <- {"cm":42.5} 5x per second (only with USE_ULTRASONIC)
     farm/node1/status      <- "online" / "offline" (retained, offline via MQTT last-will)
     farm/node1/ack         <- confirms each command
@@ -66,6 +71,30 @@
 #ifndef TEMP_SERVO_SEPARATE
   #define TEMP_SERVO_SEPARATE 0
 #endif
+#ifndef USE_EC
+  #define USE_EC 1
+#endif
+#ifndef EC_MODE
+  #define EC_MODE 0
+#endif
+#ifndef EC_USE_RELAY
+  #define EC_USE_RELAY 1
+#endif
+#ifndef EC_RELAY_ACTIVE_LOW
+  #define EC_RELAY_ACTIVE_LOW 1
+#endif
+#ifndef EC_LOWER_MS
+  #define EC_LOWER_MS 1500
+#endif
+#ifndef EC_SAMPLES
+  #define EC_SAMPLES 20
+#endif
+#ifndef EC_DIVIDER_RATIO
+  #define EC_DIVIDER_RATIO 1.5
+#endif
+#ifndef EC_SERIES_OHMS
+  #define EC_SERIES_OHMS 1000
+#endif
 #ifndef USE_PUMP
   #define USE_PUMP 0
 #endif
@@ -88,6 +117,15 @@
   #include <BH1750.h>
   BH1750 lightMeter;
 #endif
+#if USE_EC && EC_USE_RELAY && TEMP_SERVO_SEPARATE
+  #error "The EC rod relay and the separate DS18B20 servo both use GPIO22: move one of them"
+#endif
+#if USE_EC && EC_USE_RELAY && USE_BH1750
+  #error "BH1750 (SCL GPIO22) and the EC rod relay (GPIO22) share a pin: move one of them"
+#endif
+#if USE_EC && EC_MODE == 1 && USE_PUMP
+  #error "EC_MODE 1 drives the rods from GPIO26, which is the pump relay: move one of them"
+#endif
 #if USE_BH1750 && TEMP_SERVO_SEPARATE
   #error "BH1750 (SCL GPIO22) and the DS18B20 servo (GPIO22) share a pin: move one of them"
 #endif
@@ -107,6 +145,10 @@
 #define PIN_DS18B20   5      // DS18B20 data, 4.7k pull-up to 3.3V (also keeps this boot pin high)
 #define PIN_TRIG      21     // HC-SR04 TRIG (USE_ULTRASONIC)
 #define PIN_ECHO      39     // HC-SR04 ECHO via 1k/2k divider - input-only pin, 3.3V max
+#define PIN_EC_RELAY  22     // relay that lowers the EC rods (EC_USE_RELAY)
+#define PIN_EC_SIG    36     // EC_MODE 0: PH-4502C Po via 10k/20k divider; EC_MODE 1: rod A junction
+#define PIN_EC_DRV_A  26     // EC_MODE 1 only: 1k resistor to rod A (free because the pump is off)
+#define PIN_EC_DRV_B  15     // EC_MODE 1 only: rod B
 #define PIN_RELAY     26
 #define PIN_BUZZER    23
 #define PIN_ENA       25     // L298N ENA - left wheels speed
@@ -214,6 +256,46 @@ void aimCamera(int pan, int tilt) {
   servoWriteOn(PIN_TILT, CH_TILT, tiltDeg);
 }
 
+void ecRods(bool down) {
+#if USE_EC && EC_USE_RELAY
+  bool level = EC_RELAY_ACTIVE_LOW ? !down : down;
+  digitalWrite(PIN_EC_RELAY, level ? HIGH : LOW);
+#endif
+}
+
+#if USE_EC
+// Raw EC reading: EC_MODE 0 -> PH-4502C Po in mV (before the divider),
+//                 EC_MODE 1 -> conductance between the rods in microsiemens.
+float readEcRaw() {
+#if EC_MODE == 0
+  long sum = 0;
+  for (int i = 0; i < EC_SAMPLES; i++) { sum += analogReadMilliVolts(PIN_EC_SIG); delay(5); }
+  return (float)sum / EC_SAMPLES * EC_DIVIDER_RATIO;
+#else
+  // AC excitation: flip the polarity every reading so the rods don't polarise or plate.
+  // Rod A is fed through EC_SERIES_OHMS from DRV_A; the ADC reads rod A.
+  double gSum = 0; int n = 0;
+  pinMode(PIN_EC_DRV_A, OUTPUT); pinMode(PIN_EC_DRV_B, OUTPUT);
+  for (int i = 0; i < EC_SAMPLES; i++) {
+    digitalWrite(PIN_EC_DRV_A, HIGH); digitalWrite(PIN_EC_DRV_B, LOW);
+    delayMicroseconds(200);
+    float v1 = analogReadMilliVolts(PIN_EC_SIG);              // soil drop, A->B
+    digitalWrite(PIN_EC_DRV_A, LOW); digitalWrite(PIN_EC_DRV_B, HIGH);
+    delayMicroseconds(200);
+    float v2 = analogReadMilliVolts(PIN_EC_SIG);              // resistor drop, B->A
+    digitalWrite(PIN_EC_DRV_B, LOW);
+    const float vcc = 3300.0f;
+    // A->B: Rsoil = R*v1/(vcc-v1)   B->A: Rsoil = R*(vcc-v2)/v2   ->  conductance G = 1/Rsoil
+    if (v1 > 20 && v1 < vcc - 20) { gSum += (vcc - v1) / (EC_SERIES_OHMS * v1); n++; }
+    if (v2 > 20 && v2 < vcc - 20) { gSum += v2 / (EC_SERIES_OHMS * (vcc - v2)); n++; }
+    delay(2);
+  }
+  pinMode(PIN_EC_DRV_A, INPUT); pinMode(PIN_EC_DRV_B, INPUT);   // float the rods between samples
+  return n ? (float)(gSum / n * 1e6) : 0.0f;                    // 0 = open circuit (dry or not in soil)
+#endif
+}
+#endif
+
 void soilPower(bool on) {
 #if SOIL_POWER_SWITCHED
   digitalWrite(PIN_SOIL_PWR, on ? HIGH : LOW);
@@ -240,8 +322,10 @@ void readRange() {
 }
 
 void setRelay(bool on) {
+#if USE_PUMP
   bool level = RELAY_ACTIVE_LOW ? !on : on;
   digitalWrite(PIN_RELAY, level ? HIGH : LOW);
+#endif
   pumpOn = on;
   if (!on) pumpOffAt = 0;
 }
@@ -322,13 +406,15 @@ void startSample(const String& trigger) {
   sampleTrigger = trigger;
   soilPower(true);
   probesDown();
+  ecRods(true);
   probe = P_LOWERING;
-  probeNextAt = millis() + SERVO_MOVE_MS;
+  probeNextAt = millis() + max((unsigned long)SERVO_MOVE_MS, (unsigned long)(USE_EC && EC_USE_RELAY ? EC_LOWER_MS : 0));
 }
 
 void raiseProbe() {
   soilPower(false);
   probesUp();
+  ecRods(false);
   probe = P_RAISING;
   probeNextAt = millis() + SERVO_MOVE_MS;
 }
@@ -354,8 +440,15 @@ void readAndPublishSoil() {
   doc["trigger"] = sampleTrigger;
   if (isnan(lastSoilTempC)) doc["soil_temp_c"] = nullptr;
   else doc["soil_temp_c"] = round(lastSoilTempC * 10) / 10.0;
+#if USE_EC
+  doc["ec_mode"] = EC_MODE == 0 ? "galvanic" : "ac";
+  doc["ec_raw"] = round(readEcRaw() * 10) / 10.0;   // laptop converts to uS/cm with its calibration
+  // Temperature for the 25 C correction: DS18B20 in the soil, else the DHT22 air temperature
+  float ect = isnan(lastSoilTempC) ? dht.readTemperature() : lastSoilTempC;
+  if (isnan(ect)) doc["ec_temp_c"] = nullptr; else doc["ec_temp_c"] = round(ect * 10) / 10.0;
+#endif
   doc["uptime_s"] = millis() / 1000;
-  char buf[256];
+  char buf[384];
   size_t n = serializeJson(doc, buf);
   mqtt.publish(T_SOIL.c_str(), buf, n);
   Serial.printf("SOIL %s\n", buf);
@@ -414,6 +507,7 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
       setMotors("stop", 0);
       soilPower(true);
       probesDown();
+      ecRods(true);
       probe = P_DOWN;
       ack("soil", "probe down (wheels locked until up)");
     } else if (action == "up") {
@@ -537,6 +631,9 @@ void publishSensors() {
     if (!isnan(t)) doc["soil_live_temp_c"] = round(t * 10) / 10.0;
     requestSoilTemp();
 #endif
+#if USE_EC
+    if (probe == P_DOWN) doc["ec_live_raw"] = round(readEcRaw() * 10) / 10.0;   // for calibrate_ec.py
+#endif
   }
   doc["probe"] = probeName(probe);
   doc["pan"] = panDeg;
@@ -559,7 +656,16 @@ void setup() {
   Serial.begin(115200);
   delay(200);
 
+#if USE_PUMP
   pinMode(PIN_RELAY, OUTPUT);
+#endif
+#if USE_EC
+#if EC_USE_RELAY
+  pinMode(PIN_EC_RELAY, OUTPUT);
+  ecRods(false);
+#endif
+  analogSetPinAttenuation(PIN_EC_SIG, ADC_11db);
+#endif
   pinMode(PIN_BUZZER, OUTPUT);
   pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
   pinMode(PIN_IN3, OUTPUT); pinMode(PIN_IN4, OUTPUT);

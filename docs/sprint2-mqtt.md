@@ -22,7 +22,8 @@ Two boards, two jobs:
 | `laptop/subscriber.py` | Logs every message into `farm.db` |
 | `laptop/drive.py` | Drive window: ESP32-CAM video + keyboard driving + camera aim + live readings |
 | `laptop/autopilot.py` | Self-driving patrol: scan with the camera, visit plants, sample soil, avoid obstacles |
-| `laptop/dashboard.py` + `dashboard.html` | Live dashboard in the browser: latest readings, soil moisture and soil temperature charts, plant checks |
+| `laptop/dashboard.py` + `dashboard.html` | Live dashboard in the browser: latest readings, soil moisture, soil temperature and soil EC charts, plant checks |
+| `laptop/calibrate_ec.py` / `ec_calibration.py` | Calibrates the EC rods with salt solutions; converts raw EC to µS/cm at 25 °C |
 | `laptop/plant_finder.py` | Camera snapshots and a simple green-area plant finder (used until the disease model is trained) |
 | `laptop/vision/` | PlantVillage disease model: training, detector, and `vision_node.py` (see `laptop/vision/README.md`) |
 | `laptop/send_command.py` | Sends one command and waits for the ESP32's ack |
@@ -46,6 +47,8 @@ Two boards, two jobs:
 | L298N | IN3 / IN4 | GPIO16 / GPIO17 | Right wheels direction |
 | L298N | ENB | GPIO33 | Right wheels speed. Remove the ENB jumper |
 | Servo (separate DS18B20 arm, optional) | signal | GPIO22 | Not needed on your rover: the DS18B20 is fixed to the moisture probe's arm, so one servo lowers both (`TEMP_SERVO_SEPARATE 0`, the default). Only for a second arm, with `TEMP_SERVO_SEPARATE 1` |
+| Relay (EC rods down) | IN | GPIO22 | Energised = rods pushed into the soil. Leave out with `EC_USE_RELAY 0` (rods on the probe arm) |
+| PH-4502C | Po | GPIO36 (VP) | **Through a divider**: Po → 10k → GPIO36 → 20k → GND. Board VCC 5V (from the 12 V → 5 V module), GND to common ground. See *Soil EC* below |
 | DS18B20 waterproof probe | yellow (data) | GPIO5 | **4.7 kΩ resistor from data to 3.3V** (required). Red to 3.3V, black to GND. Some probes use white for data |
 | Relay (pump, optional) | IN | GPIO26 | Not on your rover: set `USE_PUMP 1` if you add one. Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
 | Buzzer | + | GPIO23 | Use a transistor if it's a large buzzer |
@@ -78,7 +81,7 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | Topic | Direction | Payload |
 |---|---|---|
 | `farm/node1/sensors` | DevKit → laptop, every 5 s | `{"temperature_c":28.4,"humidity_pct":61.2,"light_raw":1830,"soil_pct":46,"soil_raw":2210,"soil_age_s":120,"probe":"up","pump_on":false,"motor":"stop","rssi":-58,"uptime_s":312}` |
-| `farm/node1/soil` | DevKit → laptop, after each sample | `{"soil_raw":2210,"soil_pct":46,"spread":14,"samples":10,"trigger":"auto","soil_temp_c":23.4}` |
+| `farm/node1/soil` | DevKit → laptop, after each sample | `{"soil_raw":2210,"soil_pct":46,"spread":14,"samples":10,"trigger":"auto","soil_temp_c":23.4,"ec_mode":"galvanic","ec_raw":2731.5,"ec_temp_c":23.4}` |
 | `farm/node1/status` | DevKit → laptop, retained | `online` / `offline` (offline is sent by the broker if the DevKit drops) |
 | `farm/node1/ack` | DevKit → laptop | `{"cmd":"soil","result":"sampling"}` |
 | `farm/node1/cmd/motor` | laptop → DevKit | `{"action":"forward","speed":180,"ms":500}` (forward, backward, left, right, stop) |
@@ -94,10 +97,10 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 ### How a soil sample works
 
 1. Wheels stop (a sample never starts while driving; an automatic one waits until the rover is still).
-2. The probe servo turns to `SERVO_DOWN_DEG` and pushes the moisture probe and the DS18B20 (on the same arm) into the soil (`SERVO_MOVE_MS`).
+2. The probe servo turns to `SERVO_DOWN_DEG` and pushes the moisture probe and the DS18B20 (on the same arm) into the soil, while the relay pushes the EC rods down. The sketch waits for whichever is slower (`SERVO_MOVE_MS` or `EC_LOWER_MS`).
 3. Wait `SOIL_SETTLE_MS` for the readings to settle. The DS18B20 starts measuring now; it needs 0.75 s, and a probe that was in the sun takes a minute or more to cool to the true soil temperature, so for accurate soil temperature raise `SOIL_SETTLE_MS` to 30000 or more.
-4. Average `SOIL_SAMPLES` moisture readings, read the DS18B20, and publish both on `farm/node1/soil`. A large `spread` means poor contact with the soil.
-5. The arm returns up and the wheels unlock.
+4. Average `SOIL_SAMPLES` moisture readings, read the DS18B20, average `EC_SAMPLES` EC readings, and publish them all on `farm/node1/soil`. A large `spread` means poor contact with the soil.
+5. The arm returns up, the relay releases the rods, and the wheels unlock.
 
 This runs every `SOIL_AUTO_INTERVAL_S` (10 minutes by default; set 0 for command only) and whenever you send `soil sample`.
 
@@ -208,13 +211,41 @@ Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step
 
 **Disease detection:** train the model once with `laptop/vision/train.py` (see `laptop/vision/README.md`). It ends up in `laptop/vision/models/`. The autopilot picks it up on its own and prints `Disease model: vision/models (...)` at the start. Each plant it sees then gets a plant, a disease, a confidence and a status in the log and the `vision` table. Only `status: ok` counts as a confident result. Until the model exists, the autopilot still runs, finding plants by their green colour only.
 
+### Soil EC (conductivity) with the PH-4502C board and steel/copper rods
+
+Each soil sample now reads moisture, soil temperature (DS18B20) and EC together. With `EC_USE_RELAY 1` the relay on GPIO22 pushes the rods down while the servo lowers the probe arm. If you mount the rods on the probe arm instead, set `EC_USE_RELAY 0`.
+
+**What this setup can and can't measure.** EC (electrical conductivity) is how easily current flows through the soil water, so measuring it means pushing a small current through the soil. The PH-4502C doesn't do that. It is a pH amplifier: it only *listens* for a voltage, very sensitively. With a steel rod and a copper rod in damp soil, the two different metals make a small battery, and the board amplifies that battery's voltage. That voltage does rise with the salts in the soil, and with moisture too, so it works as a **relative EC indicator**. But:
+- It drifts as the rods corrode and polarise, and it mixes up moisture, salts and pH. Compare readings taken the same way, not absolute numbers.
+- Calibration with salt water turns it into an approximate µS/cm. Recalibrate every few weeks, and clean the rods with fine sandpaper first.
+- Power the board from 5 V and Po can swing up to about 5 V, which would damage the ESP32 pin. **Always use the 10k/20k divider**: Po → 10k → GPIO36, and GPIO36 → 20k → GND. Set `EC_DIVIDER_RATIO 1.5`.
+- Turn the board's offset pot (the one next to the BNC socket) until Po reads about 2.5 V with the rods in air. That way it has room to swing both ways.
+
+**Better, and just as cheap: measure real EC straight from the ESP32 (`EC_MODE 1`).** Leave the PH-4502C out and wire the rods like this:
+
+| From | To |
+|---|---|
+| GPIO26 | 1 kΩ resistor → rod A (steel) |
+| rod A (the rod side of the resistor) | GPIO36 |
+| rod B (copper) | GPIO15 |
+
+The sketch sends a short pulse through the soil, then flips the polarity on every reading (AC excitation), so the rods don't polarise or plate. It then works out the real conductance. That conductance is proportional to EC, so one calibration solution is enough and the reading stays stable. Two stainless steel rods are better than steel + copper here, because identical metals don't make a battery. GPIO26 is free because the pump is off (`USE_PUMP 0`). GPIO15 is a boot pin, but it only carries signals once the sketch is running, so booting isn't affected.
+
+**Calibrate (either mode):** mix salt solutions in distilled water. 0.5 g of non-iodised salt per litre is about 1000 µS/cm, 1 g/L about 2000 µS/cm and 2 g/L about 3900 µS/cm. A shop-bought 1413 µS/cm calibration solution is more exact. Then:
+```powershell
+python calibrate_ec.py
+```
+It lowers the rods. You put them in each solution and type its EC, and it saves `ec_calibration.json`. Use two or more solutions for `EC_MODE 0`, and one or more for `EC_MODE 1`. Readings are corrected to 25 °C (about 1.9% per °C) using the DS18B20 soil temperature from the same sample (the DHT22 air temperature if the DS18B20 has no reading). If you hold the DS18B20 in the calibration solution too, the script uses its temperature. A new calibration also corrects the older readings shown on the dashboard.
+
+Typical soil EC for reference (soil water, µS/cm): under 400 is low in nutrients, 400 to 1500 is fine for most crops, and above 2500 is salty enough to stress plants. Treat those as rough guides with `EC_MODE 0`.
+
 ### Dashboard
 
 ```powershell
 python dashboard.py            # open http://localhost:8050
 python dashboard.py --host 0.0.0.0    # also from your phone: http://<laptop-ip>:8050
 ```
-It needs `subscriber.py` running, because that's what fills `farm.db`. The dashboard shows the latest soil moisture, soil temperature, air temperature, humidity and rover state. It has charts of soil moisture and soil temperature for each sample, plus air temperature and humidity over time (6 h, 24 h, 7 days or 30 days). It also lists the last soil samples and shows the plants the camera found, with their photos. Hover over a chart to read exact values. The page updates itself every 5 seconds, and nothing is loaded from the internet. For `--host 0.0.0.0`, allow port 8050 through the Windows firewall the same way as port 1883.
+It needs `subscriber.py` running, because that's what fills `farm.db`. The dashboard shows the latest soil moisture, soil temperature, soil EC, air temperature, humidity and rover state. It has charts of soil moisture, soil temperature and soil EC for each sample, plus air temperature and humidity over time (6 h, 24 h, 7 days or 30 days). It also lists the last soil samples and shows the plants the camera found, with their photos. Hover over a chart to read exact values. Until you calibrate, the EC chart shows the raw value and says "uncalibrated". The page updates itself every 5 seconds, and nothing is loaded from the internet. For `--host 0.0.0.0`, allow port 8050 through the Windows firewall the same way as port 1883.
 
 ### No hardware handy?
 
@@ -250,4 +281,4 @@ Or open `farm.db` with the free *DB Browser for SQLite*. `received_at` is stored
 
 ## Next
 - Train the PlantVillage disease model (`laptop/vision/train.py`); the autopilot uses it automatically
-- Irrigation decisions from soil moisture + soil temperature (Q3 goal): suggest or switch the pump from the laptop
+- Irrigation decisions from soil moisture, soil temperature and EC (Q3 goal): suggest or switch the pump from the laptop

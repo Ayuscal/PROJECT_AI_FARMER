@@ -52,6 +52,22 @@
 #define TEMP_SERVO_UP_DEG     10     // probe lifted clear of the ground
 #define TEMP_SERVO_DOWN_DEG   100    // probe pushed into the soil
 
+// ---- Soil EC (conductivity) rods ----
+#define USE_EC                1
+// 0 = read through the PH-4502C board (Po pin -> 10k/20k divider -> GPIO36).
+//     Measures the voltage the two metals make in the soil, not conductance:
+//     a relative reading that drifts. Calibration gives a rough uS/cm.
+// 1 = AC excitation straight from the ESP32 (no PH-4502C): real conductance,
+//     calibrates properly. Rod A via 1k to GPIO26 and to GPIO36, rod B to GPIO15.
+#define EC_MODE               0
+// 1 = a relay on GPIO22 pushes the rods down; 0 = the rods ride on the probe arm
+#define EC_USE_RELAY          1
+#define EC_RELAY_ACTIVE_LOW   1      // most blue relay boards switch ON with a LOW input
+#define EC_LOWER_MS           1500   // time for the relay mechanism to push the rods into the soil
+#define EC_SAMPLES            20     // readings averaged per sample
+#define EC_DIVIDER_RATIO      1.5    // EC_MODE 0: (10k + 20k) / 20k
+#define EC_SERIES_OHMS        1000   // EC_MODE 1: resistor between GPIO26 and rod A
+
 // ---- Camera pan/tilt servos (degrees) ----
 // Find the values with: python send_command.py camera 90 90
 #define CAM_PAN_CENTER        90     // camera looking straight ahead

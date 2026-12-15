@@ -21,6 +21,11 @@ SOIL_SETTLE_S = 2.0
 MOTOR_MAX_MS = 3000
 
 
+def fake_ec_raw(moisture):
+    """PH-4502C Po in mV: wetter soil conducts more and moves Po further from its 2500 mV rest point."""
+    return round(2500 + moisture * 12 + random.uniform(-15, 15), 1)
+
+
 def fake_soil_temp():
     """Soil follows the air slowly: a gentle daily swing around 24 C."""
     hour = time.localtime().tm_hour + time.localtime().tm_min / 60
@@ -150,6 +155,8 @@ def main():
                               "spread": random.randint(5, 30), "samples": 10,
                               "trigger": st["trigger"], "soil_temp_c": fake_soil_temp(),
                               "uptime_s": int(time.monotonic())}
+                    sample.update(ec_mode="galvanic", ec_raw=fake_ec_raw(st["moisture"]),
+                                  ec_temp_c=sample["soil_temp_c"])
                     client.publish(f"{base}/soil", json.dumps(sample), qos=1)
                     st.update(last_soil=sample, last_sample_at=now, probe="raising",
                               probe_next=now + SERVO_MOVE_S)
@@ -195,6 +202,7 @@ def main():
                         reading["soil_temp_c"] = soil["soil_temp_c"]
                     if st["probe"] == "down":
                         reading["soil_live_temp_c"] = fake_soil_temp()
+                        reading["ec_live_raw"] = fake_ec_raw(st["moisture"])
                 client.publish(f"{base}/sensors", json.dumps(reading), qos=0)
                 sent += 1
             time.sleep(0.05)
