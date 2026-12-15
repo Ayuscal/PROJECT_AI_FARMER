@@ -9,6 +9,7 @@ rule that wheels stay locked while the probe is down.
 """
 import argparse
 import json
+import math
 import random
 import threading
 import time
@@ -20,9 +21,10 @@ SOIL_SETTLE_S = 2.0
 MOTOR_MAX_MS = 3000
 
 
-def fake_ec_raw(moisture):
-    """PH-4502C Po in mV: wetter soil conducts more and moves Po further from its 2500 mV rest point."""
-    return round(2500 + moisture * 12 + random.uniform(-15, 15), 1)
+def fake_soil_temp():
+    """Soil follows the air slowly: a gentle daily swing around 24 C."""
+    hour = time.localtime().tm_hour + time.localtime().tm_min / 60
+    return round(24 + 3 * math.sin((hour - 9) / 24 * 2 * math.pi) + random.uniform(-0.2, 0.2), 1)
 
 
 def main():
@@ -146,8 +148,7 @@ def main():
                     raw = int(3000 - pct * 17)
                     sample = {"node": args.node, "soil_raw": raw, "soil_pct": pct,
                               "spread": random.randint(5, 30), "samples": 10,
-                              "trigger": st["trigger"], "ec_mode": "galvanic",
-                              "ec_raw": fake_ec_raw(st["moisture"]), "ec_temp_c": round(random.uniform(24, 28), 1),
+                              "trigger": st["trigger"], "soil_temp_c": fake_soil_temp(),
                               "uptime_s": int(time.monotonic())}
                     client.publish(f"{base}/soil", json.dumps(sample), qos=1)
                     st.update(last_soil=sample, last_sample_at=now, probe="raising",
@@ -190,8 +191,10 @@ def main():
                     }
                     if soil:
                         reading.update(soil_raw=soil["soil_raw"], soil_age_s=int(time.time() - st["last_sample_at"]))
+                    if soil and soil.get("soil_temp_c") is not None:
+                        reading["soil_temp_c"] = soil["soil_temp_c"]
                     if st["probe"] == "down":
-                        reading["ec_live_raw"] = fake_ec_raw(st["moisture"])
+                        reading["soil_live_temp_c"] = fake_soil_temp()
                 client.publish(f"{base}/sensors", json.dumps(reading), qos=0)
                 sent += 1
             time.sleep(0.05)

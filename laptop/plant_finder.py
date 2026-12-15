@@ -48,13 +48,38 @@ class Camera:
 
 
 class FakeCamera:
-    """Synthetic frames (soil background, sometimes a leaf) for testing without hardware."""
+    """Synthetic frames (soil background, sometimes a leaf) for testing without hardware.
 
-    def __init__(self, plant_chance=0.5, seed=None):
+    track=True keeps one plant in the scene that drifts toward the centre and
+    grows on every snapshot, as if the rover were driving up to it.
+    """
+
+    def __init__(self, plant_chance=0.5, seed=None, track=False):
         self.rng = np.random.default_rng(seed)
         self.plant_chance = plant_chance
+        self.track = track
+        self.plant = None          # (cx, cy, size) while tracking
 
     def grab(self):
+        if self.track:
+            return self._tracked()
+        return self._random()
+
+    def _tracked(self):
+        frame = np.full((240, 320, 3), (40, 70, 110), np.uint8)
+        frame = cv2.add(frame, self.rng.integers(0, 25, frame.shape, dtype=np.uint8))
+        if self.plant is None:
+            if self.rng.random() > self.plant_chance:
+                return frame
+            self.plant = [float(self.rng.choice([60, 260])), 150.0, 30.0]
+        cx, cy, size = self.plant
+        cv2.ellipse(frame, (int(cx), int(cy)), (int(size), int(size * 0.7)), 20, 0, 360, (40, 160, 50), -1)
+        self.plant = [cx + (160 - cx) * 0.35, cy, min(size * 1.25, 150.0)]   # closer every frame
+        if size >= 150:
+            self.plant = None                                                # passed it; next one
+        return frame
+
+    def _random(self):
         frame = np.full((240, 320, 3), (40, 70, 110), np.uint8)     # brown-ish soil (BGR)
         frame = cv2.add(frame, self.rng.integers(0, 25, frame.shape, dtype=np.uint8))
         if self.rng.random() < self.plant_chance:

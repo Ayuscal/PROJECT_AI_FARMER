@@ -8,8 +8,8 @@ working offline on the local network.
 
 | Path | Contents |
 |---|---|
-| `esp32/esp32_sensor_node/` | ESP32 DevKit sketch: DHT22, servo-lifted soil probe, camera pan/tilt, 4-wheel L298N drive, optional ultrasonic, pump, buzzer |
-| `laptop/` | The rover's brain: Mosquitto config, SQLite logger, dashboard, drive window, autopilot, plant/disease vision, EC calibration, command sender, simulator |
+| `esp32/esp32_sensor_node/` | ESP32 DevKit sketch: DHT22, servo-lowered soil moisture and DS18B20 probes, camera pan/tilt, 4-wheel L298N drive, optional ultrasonic, pump, buzzer |
+| `laptop/` | The rover's brain: Mosquitto config, SQLite logger, dashboard, drive window, autopilot, plant/disease vision, command sender, simulator |
 | `docs/` | Setup guides |
 
 ## Getting started

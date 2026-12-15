@@ -96,16 +96,16 @@
   <div class="banner" id="banner"></div>
 
   <section class="tiles" aria-label="Latest readings">
-    <div class="tile"><div class="label">Soil EC</div><div class="value" id="t-ec">-</div><div class="sub" id="t-ec-sub"></div></div>
     <div class="tile"><div class="label">Soil moisture</div><div class="value" id="t-moist">-</div><div class="sub" id="t-moist-sub"></div></div>
+    <div class="tile"><div class="label">Soil temperature</div><div class="value" id="t-stemp">-</div><div class="sub" id="t-stemp-sub">DS18B20</div></div>
     <div class="tile"><div class="label">Air temperature</div><div class="value" id="t-temp">-</div><div class="sub">DHT22</div></div>
     <div class="tile"><div class="label">Air humidity</div><div class="value" id="t-hum">-</div><div class="sub">DHT22</div></div>
     <div class="tile"><div class="label">Rover</div><div class="value" id="t-rover" style="font-size:18px">-</div><div class="sub" id="t-rover-sub"></div></div>
   </section>
 
   <section class="charts">
-    <div class="card"><h2>Soil EC</h2><div class="sub" id="ec-unit">per soil sample</div><div class="chart" id="c-ec"></div></div>
     <div class="card"><h2>Soil moisture</h2><div class="sub">% per soil sample</div><div class="chart" id="c-moist"></div></div>
+    <div class="card"><h2>Soil temperature</h2><div class="sub">°C per soil sample (DS18B20)</div><div class="chart" id="c-stemp"></div></div>
     <div class="card"><h2>Air temperature</h2><div class="sub">°C</div><div class="chart" id="c-temp"></div></div>
     <div class="card"><h2>Air humidity</h2><div class="sub">%</div><div class="chart" id="c-hum"></div></div>
   </section>
@@ -113,7 +113,7 @@
   <section class="lower">
     <div class="card">
       <h2>Recent soil samples</h2>
-      <table><thead><tr><th>Time</th><th class="num">Moisture %</th><th class="num" id="th-ec">EC</th><th class="num">Probe °C</th><th>How</th></tr></thead>
+      <table><thead><tr><th>Time</th><th class="num">Moisture %</th><th class="num">Soil °C</th><th>How</th></tr></thead>
       <tbody id="soil-rows"></tbody></table>
     </div>
     <div class="card">
@@ -245,29 +245,23 @@ function render(data) {
   setText($("t-rover"), L.motor && L.motor !== "stop" ? `Driving ${L.motor}` : (L.probe && L.probe !== "up" ? `Soil probe ${L.probe}` : (L.t ? "Parked" : "-")));
   setText($("t-rover-sub"), L.t ? `last message ${ago(L.t)}` : "");
 
-  const cal = data.ec.calibrated;
   const soil = data.soil, s = soil[soil.length - 1];
-  const ecVal = (p) => cal ? p.ec : p.ec_raw;
-  const ecUnit = cal ? "µS/cm" : (data.ec.mode === "ac" ? "µS raw" : "mV raw");
-  setText($("ec-unit"), cal ? "µS/cm at 25 °C, per soil sample" : `Uncalibrated (${ecUnit}). Run calibrate_ec.py to get µS/cm`);
-  setText($("th-ec"), cal ? "EC µS/cm" : `EC (${ecUnit})`);
   if (s) {
     setValue($("t-moist"), s.moisture ?? "-", s.moisture != null ? "%" : "");
     setText($("t-moist-sub"), ago(s.t));
-    const v = ecVal(s);
-    setValue($("t-ec"), v != null ? Math.round(v) : "-", v != null ? ecUnit : "");
-    setText($("t-ec-sub"), v == null ? "no EC in the last sample" : (cal ? ago(s.t) : "uncalibrated, " + ago(s.t)));
+    setValue($("t-stemp"), s.soil_temp ?? "-", s.soil_temp != null ? "°C" : "");
+    setText($("t-stemp-sub"), s.soil_temp == null ? "no reading in the last sample" : "DS18B20, " + ago(s.t));
   } else {
-    setValue($("t-moist"), "-"); setValue($("t-ec"), "-");
-    setText($("t-moist-sub"), "no samples in range"); setText($("t-ec-sub"), "");
+    setValue($("t-moist"), "-"); setValue($("t-stemp"), "-");
+    setText($("t-moist-sub"), "no samples in range"); setText($("t-stemp-sub"), "DS18B20");
   }
 
   const ms = (t) => new Date(t).getTime();
-  lineChart($("c-ec"), soil.map(p => ({ x: ms(p.t), t: p.t, y: ecVal(p), extra: p.ec_temp != null ? `probe ${p.ec_temp} °C` : "" })),
-            { label: "Soil EC over time", fmt: (v) => Math.round(v).toLocaleString(), unit: ecUnit, markers: true,
-              empty: "No EC readings yet. Soil samples with the EC rods will show here" });
   lineChart($("c-moist"), soil.map(p => ({ x: ms(p.t), t: p.t, y: p.moisture })),
             { label: "Soil moisture over time", fmt: (v) => Math.round(v), unit: "%", markers: true, zero: true });
+  lineChart($("c-stemp"), soil.map(p => ({ x: ms(p.t), t: p.t, y: p.soil_temp })),
+            { label: "Soil temperature over time", fmt: (v) => (+v).toFixed(1), unit: "°C", markers: true,
+              empty: "No soil temperature yet. Readings come with each soil sample" });
   lineChart($("c-temp"), data.env.map(p => ({ x: ms(p.t), t: p.t, y: p.temp })),
             { label: "Air temperature over time", fmt: (v) => (+v).toFixed(1), unit: "°C" });
   lineChart($("c-hum"), data.env.map(p => ({ x: ms(p.t), t: p.t, y: p.hum })),
@@ -276,19 +270,18 @@ function render(data) {
   const tb = $("soil-rows"); tb.textContent = "";
   for (const p of soil.slice(-10).reverse()) {
     const tr = document.createElement("tr");
-    const v = ecVal(p);
-    for (const [text, cls] of [[fmtTime(p.t), ""], [p.moisture ?? "-", "num"], [v != null ? Math.round(v) : "-", "num"],
-                               [p.ec_temp ?? "-", "num"], [p.trigger || "", ""]]) {
+    for (const [text, cls] of [[fmtTime(p.t), ""], [p.moisture ?? "-", "num"], [p.soil_temp ?? "-", "num"],
+                               [p.trigger || "", ""]]) {
       const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.append(td);
     }
     tb.append(tr);
   }
-  if (!soil.length) { const tr = document.createElement("tr"); const td = document.createElement("td"); td.colSpan = 5; td.textContent = "No soil samples in this range"; tr.append(td); tb.append(tr); }
+  if (!soil.length) { const tr = document.createElement("tr"); const td = document.createElement("td"); td.colSpan = 4; td.textContent = "No soil samples in this range"; tr.append(td); tb.append(tr); }
 
   const pl = $("plants"); pl.textContent = "";
   for (const v of data.vision) {
     const card = document.createElement("div"); card.className = "plant";
-    if (v.has_image) { const img = document.createElement("img"); img.loading = "lazy"; img.alt = `Photo, ${fmtTime(v.t)}`; img.src = `/image?id=${v.id}`; card.append(img); }
+    if (v.has_image) { const img = document.createElement("img"); img.loading = "lazy"; img.alt = `Photo, ${fmtTime(v.t)}`; img.src = `/image?id=${v.id}`; img.onerror = () => img.remove(); card.append(img); }
     const body = document.createElement("div");
     const sure = v.status === "ok";
     const title = document.createElement("strong");

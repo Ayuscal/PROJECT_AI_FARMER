@@ -22,8 +22,7 @@ Two boards, two jobs:
 | `laptop/subscriber.py` | Logs every message into `farm.db` |
 | `laptop/drive.py` | Drive window: ESP32-CAM video + keyboard driving + camera aim + live readings |
 | `laptop/autopilot.py` | Self-driving patrol: scan with the camera, visit plants, sample soil, avoid obstacles |
-| `laptop/dashboard.py` + `dashboard.html` | Live dashboard in the browser: latest readings, soil EC and moisture charts, plant checks |
-| `laptop/calibrate_ec.py` / `ec_calibration.py` | Calibrates the EC rods with salt solutions; converts raw EC to µS/cm at 25 °C |
+| `laptop/dashboard.py` + `dashboard.html` | Live dashboard in the browser: latest readings, soil moisture and soil temperature charts, plant checks |
 | `laptop/plant_finder.py` | Camera snapshots and a simple green-area plant finder (used until the disease model is trained) |
 | `laptop/vision/` | PlantVillage disease model: training, detector, and `vision_node.py` (see `laptop/vision/README.md`) |
 | `laptop/send_command.py` | Sends one command and waits for the ESP32's ack |
@@ -46,15 +45,14 @@ Two boards, two jobs:
 | L298N | IN1 / IN2 | GPIO27 / GPIO14 | Left wheels direction |
 | L298N | IN3 / IN4 | GPIO16 / GPIO17 | Right wheels direction |
 | L298N | ENB | GPIO33 | Right wheels speed. Remove the ENB jumper |
-| Relay (EC rods down) | IN | GPIO22 | Energised = rods pushed into the soil (`EC_RELAY_ACTIVE_LOW` for the input polarity) |
-| PH-4502C | Po | GPIO36 (VP) | **Through a divider**: Po → 10k → GPIO36 → 20k → GND. Board VCC 5V, GND to common ground. See *Soil EC* below |
-| PH-4502C (optional) | T1 | GPIO39 (VN) | Same 10k/20k divider. Only with `EC_USE_T1 1` |
+| Servo (lowers DS18B20) | signal | GPIO22 | 5V servo supply. If the DS18B20 is fixed to the moisture probe's arm instead, set `TEMP_SERVO_SEPARATE 0` and leave this out |
+| DS18B20 waterproof probe | yellow (data) | GPIO5 | **4.7 kΩ resistor from data to 3.3V** (required). Red to 3.3V, black to GND. Some probes use white for data |
 | Relay (pump) | IN | GPIO26 | Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
 | Buzzer | + | GPIO23 | Use a transistor if it's a large buzzer |
 
 **Four wheels on one L298N:** the L298N has two channels, so wire the two left motors in parallel to OUT1/OUT2 and the two right motors in parallel to OUT3/OUT4. If one side spins the wrong way, swap that side's two motor wires (or a single motor's wires if only one wheel is reversed). This gives tank steering: `left` and `right` spin the rover in place.
 
-Pins left free on purpose: GPIO0, 2, 5, 12 and 15 are boot strapping pins and can stop the board from booting or uploading if a motor driver pulls them. GPIO6 to 11 belong to the flash chip. GPIO16/17 are fine on the ESP32-WROOM-32 DevKit in your photos. The ultrasonic TRIG shares GPIO21 with a BH1750, so use one or the other (the sketch refuses to compile with both).
+Pins left free on purpose: GPIO0, 2, 12 and 15 are boot strapping pins and can stop the board from booting or uploading if a motor driver pulls them. GPIO5 is a strapping pin too, but it must be high at boot, and the DS18B20's 4.7k pull-up keeps it high. GPIO6 to 11 belong to the flash chip. GPIO16/17 are fine on the ESP32-WROOM-32 DevKit in your photos. The ultrasonic TRIG shares GPIO21 with a BH1750, so use one or the other (the sketch refuses to compile with both).
 
 ### Power
 
@@ -63,12 +61,14 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | Supply | Feeds |
 |---|---|
 | Motor battery (your 4×18650 pack) | L298N `12V` terminal, and the LM2596 buck converter input |
-| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | All three servos, ESP32-CAM `5V`, relay VCC, HC-SR04 VCC |
-| ESP32 USB, or the same 5 V into the DevKit `5V`/`VIN` pin | ESP32 DevKit (sensors on its 3.3V pin) |
+| LM2596 output set to 5.0 V (turn the screw and check with your multimeter **before** connecting anything) | **Servos only**: soil probe, DS18B20 probe, camera pan and tilt |
+| Your 12 V → 5 V converter module | ESP32 DevKit `VIN`/`5V` pin, ESP32-CAM `5V`. The sensors run from the DevKit's **3.3V** pin: DHT22, DS18B20 and its 4.7k pull-up, and the soil moisture board (through GPIO32) |
 
 - Join the GNDs of the motor battery, L298N, 5 V supply, servo, relay and ESP32. Without a shared ground, the control signals have no reference and the motors and servo behave randomly.
-- Don't power the servos from the ESP32's 3.3V or 5V pin. Each SG90 can pull 0.5 to 0.7 A when it stalls, and three can stall at once; the LM2596 (up to about 2 A with a heatsink) can handle it. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
-- The ESP32-CAM browns out (random resets, "Brownout detector was triggered") on a weak 5 V. Feed it from the LM2596, not from the DevKit's 3.3V pin.
+- Giving the servos their own converter (LM2596) and the two ESP32 boards the other one (your 12 V → 5 V module) keeps servo current spikes from resetting the boards. Each SG90 can pull 0.5 to 0.7 A when it stalls, and four can stall at once, so the LM2596 needs about 2 A: give it a heatsink if it gets hot. Put a 470 to 1000 µF capacitor across the servo 5 V and GND.
+- Check your 12 V → 5 V module's input rating against the pack: a 4S pack reaches 16.8 V when full. Most of these modules take up to 24 V, but some are made for 12 V only.
+- The ESP32-CAM browns out (random resets, "Brownout detector was triggered") on a weak 5 V. Feed it from the 5 V module with short, thick wires, never from the DevKit's 3.3V pin.
+- Don't feed 5 V into the DevKit's `VIN` and plug in USB at the same time on cheap boards without a protection diode. Unplug one, or upload with the battery off.
 - **Check how your 4×18650 holder is wired.** 2S2P (two in series, two in parallel) gives 7.4 V and is ideal. 4S (all in series) gives up to 16.8 V, which burns out the 3 to 6 V yellow TT motors: set `MOTOR_MAX_DUTY` to about 100 and `MOTOR_MIN_DUTY` to about 60, and keep the L298N's 5V-enable jumper **off** (its onboard regulator is only rated to 12 V).
 - The L298N loses about 2 V, so a 7.4 V pack gives the motors about 5.4 V. If the wheels only hum at low speed, raise `MOTOR_MIN_DUTY`.
 - If you power the ESP32 from the L298N's onboard 5 V output (jumper on, battery 12 V or less), expect resets when the motors start. A separate buck converter is more reliable.
@@ -78,7 +78,7 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 | Topic | Direction | Payload |
 |---|---|---|
 | `farm/node1/sensors` | DevKit → laptop, every 5 s | `{"temperature_c":28.4,"humidity_pct":61.2,"light_raw":1830,"soil_pct":46,"soil_raw":2210,"soil_age_s":120,"probe":"up","pump_on":false,"motor":"stop","rssi":-58,"uptime_s":312}` |
-| `farm/node1/soil` | DevKit → laptop, after each sample | `{"soil_raw":2210,"soil_pct":46,"spread":14,"samples":10,"trigger":"auto","ec_mode":"galvanic","ec_raw":2731.5,"ec_temp_c":26.1}` |
+| `farm/node1/soil` | DevKit → laptop, after each sample | `{"soil_raw":2210,"soil_pct":46,"spread":14,"samples":10,"trigger":"auto","soil_temp_c":23.4}` |
 | `farm/node1/status` | DevKit → laptop, retained | `online` / `offline` (offline is sent by the broker if the DevKit drops) |
 | `farm/node1/ack` | DevKit → laptop | `{"cmd":"soil","result":"sampling"}` |
 | `farm/node1/cmd/motor` | laptop → DevKit | `{"action":"forward","speed":180,"ms":500}` (forward, backward, left, right, stop) |
@@ -94,10 +94,10 @@ Motors and the servo draw current spikes that reset an ESP32 if they share its s
 ### How a soil sample works
 
 1. Wheels stop (a sample never starts while driving; an automatic one waits until the rover is still).
-2. Servo turns to `SERVO_DOWN_DEG` and the moisture probe goes into the soil. At the same time the relay pushes the EC rods down. The sketch waits for whichever is slower (`SERVO_MOVE_MS` or `EC_LOWER_MS`).
-3. Wait `SOIL_SETTLE_MS` for the reading to settle.
-4. Average `SOIL_SAMPLES` moisture readings and `EC_SAMPLES` EC readings and publish them together on `farm/node1/soil`. A large `spread` means poor contact with the soil.
-5. Servo returns to `SERVO_UP_DEG`, the relay releases the EC rods, and the wheels unlock.
+2. Both servos turn down at the same time (`SERVO_DOWN_DEG` and `TEMP_SERVO_DOWN_DEG`): the moisture probe and the DS18B20 go into the soil (`SERVO_MOVE_MS`).
+3. Wait `SOIL_SETTLE_MS` for the readings to settle. The DS18B20 starts measuring now; it needs 0.75 s, and a probe that was in the sun takes a minute or more to cool to the true soil temperature, so for accurate soil temperature raise `SOIL_SETTLE_MS` to 30000 or more.
+4. Average `SOIL_SAMPLES` moisture readings, read the DS18B20, and publish both on `farm/node1/soil`. A large `spread` means poor contact with the soil.
+5. Both servos return up and the wheels unlock.
 
 This runs every `SOIL_AUTO_INTERVAL_S` (10 minutes by default; set 0 for command only) and whenever you send `soil sample`.
 
@@ -200,39 +200,13 @@ If the window shows "no camera", open `http://<cam-ip>` in a browser to check th
 python autopilot.py --cam http://192.168.1.60 --no-drive --steps 3    # first: scan and sample only, wheels stay still
 python autopilot.py --cam http://192.168.1.60 --steps 10              # then: patrol 10 steps
 ```
-Each step it turns the camera left, centre and right, takes a snapshot at each, and looks for plants. If it finds one, it turns toward it and samples the soil next to it. Then it drives forward a short way. If the ultrasonic sensor or the DevKit reports something in the way, it backs up and turns. Every snapshot is saved under `laptop/captures/<date>/`. This builds your Sprint 3 dataset as it drives. Every result goes into the `vision` table. Ctrl+C stops it, and the rover stops too.
+Each step it turns the camera left, centre and right, takes a snapshot at each, and looks for plants. If it finds one, it turns the rover toward it, points the camera straight ahead and drives up to the plant step by step. After each short move it takes a new picture and steers so the plant stays in the middle of the view. It stops when the plant fills `--arrive-ratio` of the picture (30% by default), lowers both probes for a soil sample, then backs off and turns away to look for the next plant. With no plant in view, it drives forward a short way. If the ultrasonic sensor or the DevKit reports something in the way, it backs up and turns. Every snapshot is saved under `laptop/captures/<date>/`. This builds your Sprint 3 dataset as it drives. Every result goes into the `vision` table. Ctrl+C stops it, and the rover stops too.
 
-Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step-ms`, `--speed`, `--tilt` (look down at plants), and `--pans`. Use `--cam` with the **base** address (`http://<cam-ip>`), not the `:81/stream` one. It takes snapshots from `/capture`, so `drive.py` can keep the video open at the same time. If plants aren't detected, lower `PLANT_MIN_RATIO` in `plant_finder.py` (no model yet) or `--min-leaf-fraction` in the vision detector.
+Things to tune on your floor: `--turn-ms` (how long a ~30° spin takes), `--step-ms`, `--speed`, `--tilt` (look down at plants while scanning), `--pans`, and for the approach `--approach-tilt`, `--approach-ms` and `--arrive-ratio`. Set `--arrive-ratio` so the rover stops where its probes reach the soil beside the plant: drive up to a plant with `drive.py`, note how much of the picture it fills when the probes are in the right spot, and use that. If the rover turns away from plants it saw while scanning, add `--pan-reversed`. Use `--cam` with the **base** address (`http://<cam-ip>`), not the `:81/stream` one. It takes snapshots from `/capture`, so `drive.py` can keep the video open at the same time. If plants aren't detected, lower `PLANT_MIN_RATIO` in `plant_finder.py` (no model yet) or `--min-leaf-fraction` in the vision detector.
 
 **Without an ultrasonic sensor**, the autopilot only sees what's in front of the camera. It can't see table edges, low obstacles, or anything beside it. Test on an open floor and stay close.
 
 **Disease detection:** train the model once with `laptop/vision/train.py` (see `laptop/vision/README.md`). It ends up in `laptop/vision/models/`. The autopilot picks it up on its own and prints `Disease model: vision/models (...)` at the start. Each plant it sees then gets a plant, a disease, a confidence and a status in the log and the `vision` table. Only `status: ok` counts as a confident result. Until the model exists, the autopilot still runs, finding plants by their green colour only.
-
-### Soil EC with the PH-4502C board and steel/copper rods
-
-**What this setup can and can't measure.** EC (electrical conductivity) is how easily current flows through the soil water, so measuring it means pushing a small current through the soil. The PH-4502C doesn't do that. It is a pH amplifier: it only *listens* for a voltage, very sensitively. With a steel rod and a copper rod in damp soil, the two different metals make a small battery, and the board amplifies that battery's voltage. That voltage does rise with the salts in the soil, and with moisture too, so it works as a **relative EC indicator**. But:
-- It drifts as the rods corrode and polarise, and it mixes up moisture, salts and pH. Compare readings taken the same way, not absolute numbers.
-- Calibration with salt water turns it into an approximate µS/cm. Recalibrate every few weeks, and clean the rods with fine sandpaper first.
-- Power the board from 5 V and Po can swing up to about 5 V, which would damage the ESP32 pin. **Always use the 10k/20k divider**: Po → 10k → GPIO36, and GPIO36 → 20k → GND. Set `EC_DIVIDER_RATIO 1.5`.
-- Turn the board's offset pot (the one next to the BNC socket) until Po reads about 2.5 V with the rods in air. That way it has room to swing both ways.
-
-**Better, and just as cheap: measure real EC straight from the ESP32 (`EC_MODE 1`).** Leave the PH-4502C out and wire the rods like this:
-
-| From | To |
-|---|---|
-| GPIO5 | 1 kΩ resistor → rod A (steel) |
-| rod A (the rod side of the resistor) | GPIO36 |
-| rod B (copper) | GPIO15 |
-
-The sketch sends a short pulse through the soil, then flips the polarity on every reading (AC excitation), so the rods don't polarise or plate. It then works out the real conductance. That conductance is proportional to EC, so one calibration solution is enough and the reading stays stable. Two stainless steel rods are better than steel + copper here, because identical metals don't make a battery. GPIO5 and GPIO15 are boot pins, but they only carry signals once the sketch is running, so booting isn't affected.
-
-**Calibrate (either mode):** mix salt solutions in distilled water. 0.5 g of non-iodised salt per litre is about 1000 µS/cm, 1 g/L about 2000 µS/cm and 2 g/L about 3900 µS/cm. A shop-bought 1413 µS/cm calibration solution is more exact. Then:
-```powershell
-python calibrate_ec.py
-```
-It lowers the rods. You put them in each solution and type its EC, and it saves `ec_calibration.json`. Use two or more solutions for `EC_MODE 0`, and one or more for `EC_MODE 1`. Readings are corrected to 25 °C (about 1.9% per °C) using the DHT22 temperature, or the board's T1 output with `EC_USE_T1 1`. A new calibration also corrects the older readings shown on the dashboard.
-
-Typical soil EC for reference (soil water, µS/cm): under 400 is low in nutrients, 400 to 1500 is fine for most crops, and above 2500 is salty enough to stress plants. Treat those as rough guides with `EC_MODE 0`.
 
 ### Dashboard
 
@@ -240,7 +214,7 @@ Typical soil EC for reference (soil water, µS/cm): under 400 is low in nutrient
 python dashboard.py            # open http://localhost:8050
 python dashboard.py --host 0.0.0.0    # also from your phone: http://<laptop-ip>:8050
 ```
-It needs `subscriber.py` running, because that's what fills `farm.db`. The dashboard shows the latest EC, moisture, temperature, humidity and rover state. It has charts of soil EC and moisture for each sample, plus temperature and humidity over time (6 h, 24 h, 7 days or 30 days). It also lists the last soil samples and shows the plants the camera found, with their photos. Hover over a chart to read exact values. Until you calibrate, the EC chart shows the raw value and says "uncalibrated". The page updates itself every 5 seconds, and nothing is loaded from the internet. For `--host 0.0.0.0`, allow port 8050 through the Windows firewall the same way as port 1883.
+It needs `subscriber.py` running, because that's what fills `farm.db`. The dashboard shows the latest soil moisture, soil temperature, air temperature, humidity and rover state. It has charts of soil moisture and soil temperature for each sample, plus air temperature and humidity over time (6 h, 24 h, 7 days or 30 days). It also lists the last soil samples and shows the plants the camera found, with their photos. Hover over a chart to read exact values. The page updates itself every 5 seconds, and nothing is loaded from the internet. For `--host 0.0.0.0`, allow port 8050 through the Windows firewall the same way as port 1883.
 
 ### No hardware handy?
 
@@ -267,12 +241,13 @@ Or open `farm.db` with the free *DB Browser for SQLite*. `received_at` is stored
 | One side drives backward | Swap that side's motor wires on the L298N output |
 | `temperature_c: null` | DHT22 wiring, or missing pull-up resistor |
 | `soil_raw` always 0 or 4095 | Probe on an ADC2 pin, or AO not connected |
-| ESP32-CAM keeps restarting, "Brownout detector" | Weak 5 V: power it from the LM2596, short thick wires |
+| ESP32-CAM keeps restarting, "Brownout detector" | Weak 5 V: power it from the 12 V → 5 V module with short, thick wires |
 | Autopilot never finds plants | Raise the camera tilt toward the plants, or lower `PLANT_MIN_RATIO` in `plant_finder.py` |
-| Autopilot turns away from plants | The pan servo is mounted the other way round: change `offset = pan - 90` to `offset = 90 - pan` in `autopilot.py` |
-| Board won't boot or upload with everything connected | Something wired to a strapping pin (GPIO0, 2, 5, 12, 15) |
+| Autopilot turns away from plants | The pan servo is mounted the other way round: add `--pan-reversed` |
+| DS18B20 reads null or -127 | Missing 4.7 kΩ pull-up between data and 3.3V, or data wire on the wrong pin |
+| Board won't boot or upload with everything connected | Something wired to a strapping pin (GPIO0, 2, 12, 15), or the DS18B20 pull-up missing on GPIO5 |
 | Commands time out with "No ack" | DevKit offline; check `farm/node1/status` |
 
 ## Next
 - Train the PlantVillage disease model (`laptop/vision/train.py`); the autopilot uses it automatically
-- Irrigation decisions from moisture + EC (Q3 goal): suggest or switch the pump from the laptop
+- Irrigation decisions from soil moisture + soil temperature (Q3 goal): suggest or switch the pump from the laptop

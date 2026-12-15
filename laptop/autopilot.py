@@ -4,13 +4,17 @@ The rover's AI runs here on the laptop. The ESP32 boards only stream video and
 carry out commands, and keep their own safety stops.
 
 One patrol step:
-  1. SCAN   turn the camera left, centre and right, take a snapshot at each,
-            look for plants and (if a model is loaded) diseases. Each result is
-            published on farm/<node>/vision and each image is saved to captures/.
-  2. VISIT  if a plant is in view, turn toward it and take a soil sample
-            (at most once every --sample-every steps).
-  3. MOVE   drive forward for --step-ms. If the ESP32 reports an obstacle
-            (ultrasonic) or refuses, back up and turn somewhere else.
+  1. SCAN      turn the camera left, centre and right, take a snapshot at each,
+               look for plants and (if a model is loaded) diseases. Each result
+               is published on farm/<node>/vision and each image saved to captures/.
+  2. APPROACH  if a plant is in view: turn the rover toward it, point the camera
+               straight ahead, then close in step by step - steer so the plant
+               stays in the middle of the picture, creep forward, look again -
+               until the plant fills --arrive-ratio of the frame.
+  3. SAMPLE    lower the soil moisture and temperature probes next to the plant,
+               then back off and turn away to look for the next one.
+  4. MOVE      no plant in view: drive forward for --step-ms. If the ESP32
+               refuses (probe down, obstacle), back up and turn somewhere else.
 Repeat for --steps steps or until Ctrl+C. The rover is told to stop on exit.
 
     python autopilot.py --cam http://192.168.1.60              # real rover
@@ -191,6 +195,61 @@ def scan(rover, cam, analyzer, angles, tilt, captures, settle):
     return results
 
 
+def approach(rover, cam, analyzer, args):
+    """Visual servoing toward the plant in front of the camera. Returns True when close enough."""
+    rover.send("camera", {"pan": 90, "tilt": args.approach_tilt})
+    time.sleep(args.settle)
+    lost = 0
+    for i in range(args.approach_steps):
+        try:
+            frame = cam.grab()
+        except Exception as e:
+            print(f"  approach: camera {e}")
+            return False
+        r = analyzer.analyze(frame)
+        if not r["plant_present"] or r.get("plant_x") is None:
+            lost += 1
+            print(f"  approach {i + 1}: plant not in view ({lost}/2)")
+            if lost >= 2:
+                return False
+            rover.drive("forward", args.approach_ms // 2, args.speed)   # it may be just below the view
+            continue
+        lost = 0
+        x, size = r["plant_x"], r["green_ratio"]
+        if size >= args.arrive_ratio:
+            r.update(pan=90, tilt=args.approach_tilt, image=save_frame(frame, args.captures, "arrived"))
+            rover.publish("vision", r)
+            print(f"  approach {i + 1}: arrived (plant fills {size:.0%} of the view)")
+            return True
+        if abs(x) > args.center_band:
+            # x is -1 (left edge) .. +1 (right edge); turn in proportion, at least a short nudge
+            ms = max(80, int(args.turn_ms * min(1.0, abs(x)) * 0.8))
+            side = "left" if x < 0 else "right"
+            print(f"  approach {i + 1}: plant {side} of centre (x={x:+.2f}), turning {ms} ms")
+            if not rover.drive(side, ms, args.speed):
+                return False
+        else:
+            print(f"  approach {i + 1}: plant ahead, fills {size:.0%}, moving closer")
+            if not rover.drive("forward", args.approach_ms, args.speed):
+                print("  approach: blocked, sampling here")
+                return True
+    print("  approach: gave up after the step limit")
+    return False
+
+
+def sample_soil(rover):
+    rover.clear()
+    rover.send("soil", {"action": "sample"})
+    ack = rover.wait_ack("soil", 3) or "no ack"
+    soil = rover.wait_soil() if ack == "sampling" else None
+    if soil:
+        print(f"  soil next to the plant: moisture {soil.get('soil_pct')}%, temperature {soil.get('soil_temp_c')} C")
+        time.sleep(1.0)                              # probes are still lifting
+    else:
+        print(f"  soil sample failed: {ack}")
+    return soil
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cam", default=os.getenv("CAM_BASE", ""), help="ESP32-CAM base URL, e.g. http://192.168.1.60")
@@ -203,14 +262,21 @@ def main():
     p.add_argument("--pans", default="50,90,130", help="camera pan angles to scan, degrees")
     p.add_argument("--tilt", type=int, default=70, help="camera tilt while scanning (look down at plants)")
     p.add_argument("--settle", type=float, default=0.6, help="seconds to wait after moving the camera")
-    p.add_argument("--sample-every", type=int, default=3, help="min steps between soil samples")
+    p.add_argument("--sample-every", type=int, default=1, help="min steps between soil samples")
+    p.add_argument("--approach-tilt", type=int, default=60, help="camera tilt while closing in on a plant")
+    p.add_argument("--approach-ms", type=int, default=400, help="forward creep per approach step")
+    p.add_argument("--approach-steps", type=int, default=15, help="give up an approach after this many moves")
+    p.add_argument("--arrive-ratio", type=float, default=0.30,
+                   help="stop when the plant fills this share of the view (tune: probes must reach the soil)")
+    p.add_argument("--center-band", type=float, default=0.25, help="plant counts as straight ahead within +-this")
+    p.add_argument("--pan-reversed", action="store_true", help="your pan servo turns right for higher angles")
     p.add_argument("--no-drive", action="store_true", help="scan and sample only, never move the wheels")
     p.add_argument("--captures", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "captures"))
     args = p.parse_args()
 
     if not args.cam and not args.fake_cam:
         p.error("give --cam http://<esp32-cam-ip> or --fake-cam")
-    cam = FakeCamera() if args.fake_cam else Camera(args.cam)
+    cam = FakeCamera(track=True) if args.fake_cam else Camera(args.cam)
     analyzer = load_analyzer()
     angles = [int(a) for a in args.pans.split(",")]
     print(f"Disease model: {analyzer.model_name}")
@@ -238,24 +304,26 @@ def main():
             results = scan(rover, cam, analyzer, angles, args.tilt, args.captures, args.settle)
             plants = [(pan, r) for pan, r in results if r["plant_present"]]
 
-            # 2. VISIT the biggest plant in view
+            # 2. APPROACH the biggest plant in view, 3. SAMPLE next to it
             if plants:
                 pan, best = max(plants, key=lambda pr: pr[1]["green_ratio"])
-                offset = pan - 90                          # >0 = plant is to the left (pan servo convention)
-                if not args.no_drive and abs(offset) >= 20:
-                    turns = max(1, round(abs(offset) / 30))
-                    rover.drive("left" if offset > 0 else "right", args.turn_ms * turns, args.speed)
-                if step - last_sample_step >= args.sample_every:
-                    rover.clear()
-                    rover.send("soil", {"action": "sample"})
-                    ack = rover.wait_ack("soil", 3) or "no ack"
-                    soil = rover.wait_soil() if ack == "sampling" else None
-                    if soil:
-                        print(f"  soil {soil['soil_pct']}% next to the plant")
+                offset = (90 - pan) if args.pan_reversed else (pan - 90)   # >0 = plant is to the left
+                print(f"  plant at pan {pan}: heading for it")
+                if args.no_drive:
+                    arrived = True                         # can't move: sample where we are
+                else:
+                    if abs(offset) >= 20:
+                        turns = max(1, round(abs(offset) / 30))
+                        rover.drive("left" if offset > 0 else "right", args.turn_ms * turns, args.speed)
+                    arrived = approach(rover, cam, analyzer, args)
+                if arrived and step - last_sample_step >= args.sample_every:
+                    if sample_soil(rover):
                         last_sample_step = step
-                        time.sleep(1.0)                    # probe is still lifting
-                    else:
-                        print(f"  soil sample failed: {ack}")
+                if arrived and not args.no_drive:
+                    # leave this plant behind and look somewhere new
+                    rover.drive("backward", 500, args.speed)
+                    rover.drive(random.choice(["left", "right"]), args.turn_ms * 3, args.speed)
+                    continue
 
             # 3. MOVE
             if args.no_drive:

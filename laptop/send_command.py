@@ -8,7 +8,8 @@ Examples:
     python send_command.py soil sample       # lower probe, settle, read, lift
     python send_command.py soil down         # hold probe in the soil (wheels locked)
     python send_command.py soil up
-    python send_command.py soil angle 90     # move servo to 90 deg, to find UP/DOWN angles
+    python send_command.py soil angle 90     # move the moisture servo to 90 deg, to find UP/DOWN angles
+    python send_command.py soil angle 90 --servo temp   # same for the DS18B20 servo
     python send_command.py camera 90 80      # pan 90 deg, tilt 80 deg
     python send_command.py camera center
     python send_command.py buzzer 300        # beep 300 ms
@@ -43,6 +44,7 @@ def build(args):
             if args.value is None:
                 sys.exit("soil angle needs a value in degrees, e.g. soil angle 90")
             body["deg"] = int(args.value)
+            body["servo"] = args.servo
     elif args.target == "camera":
         if args.action == "center":
             body = {"center": True}
@@ -61,6 +63,7 @@ def main():
     p.add_argument("action", help="pump: on/off; motor: forward/backward/left/right/stop; soil: sample/down/up/angle; camera: pan degrees or center; buzzer: ms")
     p.add_argument("value", nargs="?", help="seconds (pump/motor), degrees (soil angle), or tilt degrees (camera)")
     p.add_argument("--speed", type=int, default=180, help="motor PWM 0-255 (default 180)")
+    p.add_argument("--servo", choices=["moisture", "temp"], default="moisture", help="which probe servo for soil angle")
     p.add_argument("--node", default=cfg.NODE_ID)
     p.add_argument("--timeout", type=float, default=5.0, help="seconds to wait for the ack")
     args = p.parse_args()
@@ -91,7 +94,8 @@ def main():
         data = json.loads(msg.payload)
         if msg.topic.endswith("/soil"):
             if wants_soil:
-                print(f"SOIL from {args.node}: {data.get('soil_pct')}% (raw {data.get('soil_raw')}, spread {data.get('spread')})")
+                print(f"SOIL from {args.node}: {data.get('soil_pct')}% (raw {data.get('soil_raw')}, spread {data.get('spread')}), "
+                      f"soil temp {data.get('soil_temp_c')} C")
                 got_soil.set()
             return
         ack = data

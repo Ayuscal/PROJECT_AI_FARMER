@@ -1,7 +1,7 @@
 """AI Farmer - live dashboard in the browser, served from the laptop (works offline).
 
 Reads farm.db (written by subscriber.py) and shows the latest readings,
-soil EC and moisture over time, temperature and humidity, and the plant checks
+soil moisture and soil temperature per sample, air temperature and humidity, and the plant checks
 with their photos. The page refreshes itself every 5 seconds.
 
     python dashboard.py                    # then open http://localhost:8050
@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import ec_calibration
 import farm_config as cfg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,12 +48,10 @@ def thin(rows, n=MAX_POINTS):
 def gather(node, hours):
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
     out = {"node": node, "hours": hours, "status": None, "latest": None, "env": [], "soil": [],
-           "vision": [], "ec": {"calibrated": False, "mode": None}}
+           "vision": []}
     if not os.path.exists(cfg.DB_PATH):
         out["error"] = f"No database yet at {cfg.DB_PATH}. Start subscriber.py first."
         return out
-    cal = ec_calibration.load()
-    out["ec"]["calibrated"] = cal is not None
     db = connect()
     try:
         if table_exists(db, "events"):
@@ -72,19 +69,12 @@ def gather(node, hours):
             out["env"] = [{"t": r[0], "temp": r[1], "hum": r[2]} for r in thin(rows)]
         if table_exists(db, "soil_samples"):
             cols = {row[1] for row in db.execute("PRAGMA table_info(soil_samples)")}
-            has_ec = "ec_raw" in cols
-            q = ("SELECT received_at, soil_pct, sample_trigger" +
-                 (", ec_raw, ec_temp_c, ec_mode" if has_ec else "") +
-                 " FROM soil_samples WHERE node=? AND received_at>=? ORDER BY id")
+            temp_col = ", soil_temp_c" if "soil_temp_c" in cols else ", NULL AS soil_temp_c"
+            q = (f"SELECT received_at, soil_pct, sample_trigger{temp_col} "
+                 "FROM soil_samples WHERE node=? AND received_at>=? ORDER BY id")
             for r in thin(db.execute(q, (node, since)).fetchall()):
-                item = {"t": r["received_at"], "moisture": r["soil_pct"], "trigger": r["sample_trigger"]}
-                if has_ec:
-                    item["ec_raw"] = r["ec_raw"]
-                    item["ec_temp"] = r["ec_temp_c"]
-                    # Current calibration, so a recalibration also fixes older points
-                    item["ec"] = ec_calibration.to_ec25(r["ec_raw"], r["ec_temp_c"], cal) if cal else None
-                    out["ec"]["mode"] = r["ec_mode"] or out["ec"]["mode"]
-                out["soil"].append(item)
+                out["soil"].append({"t": r["received_at"], "moisture": r["soil_pct"],
+                                    "soil_temp": r["soil_temp_c"], "trigger": r["sample_trigger"]})
         if table_exists(db, "vision"):
             rows = db.execute("SELECT id, received_at, plant, disease, confidence, status, image FROM vision "
                               "WHERE node=? AND plant_present=1 ORDER BY id DESC LIMIT 12", (node,)).fetchall()

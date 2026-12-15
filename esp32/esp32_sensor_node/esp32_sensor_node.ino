@@ -5,15 +5,12 @@
   streams video; the laptop shows that stream and sends drive commands here.
 
   - Publishes temperature, humidity and light to the laptop over WiFi/MQTT.
-  - Samples soil moisture with a servo-mounted probe: lower, settle, read, lift.
-    Runs automatically every SOIL_AUTO_INTERVAL_S and on command.
+  - Samples the soil with two servo-mounted probes: a soil moisture probe and
+    a waterproof DS18B20 temperature probe. Both go down, settle, are read,
+    and come back up. Runs every SOIL_AUTO_INTERVAL_S and on command.
   - Drives four wheels through one L298N (left pair on OUT1/OUT2, right pair
     on OUT3/OUT4), plus the pump relay and buzzer.
   - Aims the ESP32-CAM with two servos (pan = side to side, tilt = up/down).
-  - Soil EC: a relay lowers two metal rods (steel + copper) under the chassis
-    during each soil sample. Read either through the PH-4502C board
-    (EC_MODE 0, relative) or directly with AC excitation (EC_MODE 1, real
-    conductance). The laptop turns the raw value into uS/cm after calibration.
   - Optional HC-SR04 ultrasonic sensor: brakes on its own before an obstacle,
     even if WiFi or the laptop lags (USE_ULTRASONIC in config.h).
 
@@ -21,18 +18,21 @@
     - PubSubClient            by Nick O'Leary
     - ArduinoJson (v7)        by Benoit Blanchon
     - DHT sensor library      by Adafruit  (+ Adafruit Unified Sensor)
+    - OneWire                 by Paul Stoffregen    (DS18B20)
+    - DallasTemperature       by Miles Burton       (DS18B20)
     - BH1750                  by Christopher Laws   (only if USE_BH1750 = 1)
   No servo library needed: the servo is driven directly with the ESP32's LEDC PWM.
   Board: "ESP32 Dev Module" (esp32 core by Espressif, 2.x or 3.x)
 
   Topics (NODE_ID = node1 by default):
     farm/node1/sensors     <- every PUBLISH_INTERVAL_MS: environment + robot state
-    farm/node1/soil        <- one message per completed soil sample (moisture + EC)
+    farm/node1/soil        <- one message per completed soil sample (moisture + soil temperature)
     farm/node1/range       <- {"cm":42.5} 5x per second (only with USE_ULTRASONIC)
     farm/node1/status      <- "online" / "offline" (retained, offline via MQTT last-will)
     farm/node1/ack         <- confirms each command
     farm/node1/cmd/soil    -> {"action":"sample"} | {"action":"down"} | {"action":"up"}
-                              | {"action":"angle","deg":90}   (for finding servo angles)
+                              | {"action":"angle","deg":90}   (moisture servo, for finding angles)
+                              | {"action":"angle","deg":90,"servo":"temp"}   (DS18B20 servo)
     farm/node1/cmd/motor   -> {"action":"forward","speed":180,"ms":500}
                               action: forward | backward | left | right | stop
     farm/node1/cmd/camera  -> {"pan":90,"tilt":80}  (either or both, degrees)
@@ -60,38 +60,21 @@
 #include "config.h"
 
 // Defaults for settings added after your config.h was made (copy new lines from config.example.h to change them)
-#ifndef USE_EC
-  #define USE_EC 0
+#ifndef USE_DS18B20
+  #define USE_DS18B20 1
 #endif
-#ifndef EC_MODE
-  #define EC_MODE 0
+#ifndef TEMP_SERVO_SEPARATE
+  #define TEMP_SERVO_SEPARATE 1
 #endif
-#ifndef EC_RELAY_ACTIVE_LOW
-  #define EC_RELAY_ACTIVE_LOW 1
+#ifndef TEMP_SERVO_UP_DEG
+  #define TEMP_SERVO_UP_DEG 10
 #endif
-#ifndef EC_LOWER_MS
-  #define EC_LOWER_MS 0
+#ifndef TEMP_SERVO_DOWN_DEG
+  #define TEMP_SERVO_DOWN_DEG 100
 #endif
-#ifndef EC_SAMPLES
-  #define EC_SAMPLES 20
-#endif
-#ifndef EC_DIVIDER_RATIO
-  #define EC_DIVIDER_RATIO 1.5
-#endif
-#ifndef EC_SERIES_OHMS
-  #define EC_SERIES_OHMS 1000
-#endif
-#ifndef EC_USE_T1
-  #define EC_USE_T1 0
-#endif
-#ifndef EC_T1_DIVIDER_RATIO
-  #define EC_T1_DIVIDER_RATIO 1.5
-#endif
-#ifndef EC_T1_MV_PER_C
-  #define EC_T1_MV_PER_C 10.0
-#endif
-#ifndef EC_T1_OFFSET_MV
-  #define EC_T1_OFFSET_MV 0.0
+#if USE_DS18B20
+  #include <OneWire.h>
+  #include <DallasTemperature.h>
 #endif
 
 #if USE_BH1750
@@ -99,14 +82,11 @@
   #include <BH1750.h>
   BH1750 lightMeter;
 #endif
+#if USE_BH1750 && TEMP_SERVO_SEPARATE
+  #error "BH1750 (SCL GPIO22) and the DS18B20 servo (GPIO22) share a pin: move one of them"
+#endif
 #if USE_BH1750 && USE_ULTRASONIC
   #error "BH1750 (SDA GPIO21) and the ultrasonic TRIG (GPIO21) share a pin: move one of them"
-#endif
-#if USE_EC && USE_BH1750
-  #error "BH1750 (SCL GPIO22) and the EC rod relay (GPIO22) share a pin: move one of them"
-#endif
-#if USE_EC && EC_USE_T1 && USE_ULTRASONIC
-  #error "PH-4502C T1 (GPIO39) and the ultrasonic ECHO (GPIO39) share a pin: turn one off"
 #endif
 
 // ---------- Pins (ESP32 DevKit, WROOM module) ----------
@@ -117,13 +97,10 @@
 #define PIN_PAN       19     // camera pan servo (side to side)
 #define PIN_TILT      13     // camera tilt servo (up / down)
 #define PIN_SOIL_PWR  32     // powers the soil probe only while reading (SOIL_POWER_SWITCHED)
+#define PIN_TEMP_SERVO 22    // servo that lowers the DS18B20 probe (TEMP_SERVO_SEPARATE)
+#define PIN_DS18B20   5      // DS18B20 data, 4.7k pull-up to 3.3V (also keeps this boot pin high)
 #define PIN_TRIG      21     // HC-SR04 TRIG (USE_ULTRASONIC)
 #define PIN_ECHO      39     // HC-SR04 ECHO via 1k/2k divider - input-only pin, 3.3V max
-#define PIN_EC_RELAY  22     // relay that lowers the EC rods (USE_EC)
-#define PIN_EC_SIG    36     // EC_MODE 0: PH-4502C Po via 10k/20k divider; EC_MODE 1: rod A junction
-#define PIN_EC_T1     39     // PH-4502C T1 temperature output (EC_USE_T1), via divider
-#define PIN_EC_DRV_A  5      // EC_MODE 1 only: 1k resistor to rod A
-#define PIN_EC_DRV_B  15     // EC_MODE 1 only: rod B
 #define PIN_RELAY     26
 #define PIN_BUZZER    23
 #define PIN_ENA       25     // L298N ENA - left wheels speed
@@ -145,6 +122,7 @@
 #define CH_SERVO         4
 #define CH_PAN           5
 #define CH_TILT          6
+#define CH_TEMP_SERVO    7       // timer 3, shared with tilt (same 50 Hz)
 #define SERVO_MIN_US     500     // pulse width at 0 degrees (SG90/MG90S)
 #define SERVO_MAX_US     2400    // pulse width at 180 degrees
 
@@ -152,6 +130,11 @@
 String T_SENSORS, T_SOIL, T_RANGE, T_STATUS, T_ACK, T_CMD_ALL;
 
 DHT dht(PIN_DHT, DHT22);
+#if USE_DS18B20
+OneWire oneWire(PIN_DS18B20);
+DallasTemperature soilThermo(&oneWire);
+#endif
+float lastSoilTempC = NAN;
 WiFiClient wifiClient;
 PubSubClient mqtt(wifiClient);
 
@@ -224,58 +207,6 @@ void aimCamera(int pan, int tilt) {
   servoWriteOn(PIN_PAN, CH_PAN, panDeg);
   servoWriteOn(PIN_TILT, CH_TILT, tiltDeg);
 }
-
-void ecRods(bool down) {
-#if USE_EC
-  bool level = EC_RELAY_ACTIVE_LOW ? !down : down;
-  digitalWrite(PIN_EC_RELAY, level ? HIGH : LOW);
-#endif
-}
-
-#if USE_EC
-// Returns the raw EC reading: EC_MODE 0 -> PH-4502C Po in mV (before the divider),
-//                             EC_MODE 1 -> conductance between the rods in microsiemens.
-float readEcRaw() {
-#if EC_MODE == 0
-  long sum = 0;
-  for (int i = 0; i < EC_SAMPLES; i++) { sum += analogReadMilliVolts(PIN_EC_SIG); delay(5); }
-  return (float)sum / EC_SAMPLES * EC_DIVIDER_RATIO;
-#else
-  // AC excitation: flip the polarity every reading so the rods don't polarise or plate.
-  // Rod A is fed through EC_SERIES_OHMS from DRV_A; the ADC reads rod A.
-  double gSum = 0; int n = 0;
-  pinMode(PIN_EC_DRV_A, OUTPUT); pinMode(PIN_EC_DRV_B, OUTPUT);
-  for (int i = 0; i < EC_SAMPLES; i++) {
-    digitalWrite(PIN_EC_DRV_A, HIGH); digitalWrite(PIN_EC_DRV_B, LOW);
-    delayMicroseconds(200);
-    float v1 = analogReadMilliVolts(PIN_EC_SIG);              // soil drop, A->B
-    digitalWrite(PIN_EC_DRV_A, LOW); digitalWrite(PIN_EC_DRV_B, HIGH);
-    delayMicroseconds(200);
-    float v2 = analogReadMilliVolts(PIN_EC_SIG);              // resistor drop, B->A
-    digitalWrite(PIN_EC_DRV_B, LOW);
-    const float vcc = 3300.0f;
-    // A->B: Rsoil = R*v1/(vcc-v1)   B->A: Rsoil = R*(vcc-v2)/v2   ->  conductance G = 1/Rsoil
-    if (v1 > 20 && v1 < vcc - 20) { gSum += (vcc - v1) / (EC_SERIES_OHMS * v1); n++; }
-    if (v2 > 20 && v2 < vcc - 20) { gSum += v2 / (EC_SERIES_OHMS * (vcc - v2)); n++; }
-    delay(2);
-  }
-  pinMode(PIN_EC_DRV_A, INPUT); pinMode(PIN_EC_DRV_B, INPUT);   // float the rods between samples
-  return n ? (float)(gSum / n * 1e6) : 0.0f;                    // 0 = open circuit (dry or not in soil)
-#endif
-}
-
-float readEcTempC() {
-#if EC_USE_T1
-  long sum = 0;
-  for (int i = 0; i < 10; i++) { sum += analogReadMilliVolts(PIN_EC_T1); delay(2); }
-  float mv = (float)sum / 10 * EC_T1_DIVIDER_RATIO;
-  return (mv - EC_T1_OFFSET_MV) / EC_T1_MV_PER_C;
-#else
-  float t = dht.readTemperature();   // fall back to the DHT22 air temperature
-  return isnan(t) ? NAN : t;
-#endif
-}
-#endif
 
 void soilPower(bool on) {
 #if SOIL_POWER_SWITCHED
@@ -352,20 +283,46 @@ int soilPercent(int raw) {
 
 bool probeBusy() { return probe == P_LOWERING || probe == P_SETTLING || probe == P_RAISING; }
 
+void probesDown() {
+  servoWrite(SERVO_DOWN_DEG);
+#if TEMP_SERVO_SEPARATE
+  servoWriteOn(PIN_TEMP_SERVO, CH_TEMP_SERVO, TEMP_SERVO_DOWN_DEG);
+#endif
+}
+void probesUp() {
+  servoWrite(SERVO_UP_DEG);
+#if TEMP_SERVO_SEPARATE
+  servoWriteOn(PIN_TEMP_SERVO, CH_TEMP_SERVO, TEMP_SERVO_UP_DEG);
+#endif
+}
+
+// Starts a DS18B20 conversion (takes ~750 ms; the result is read later, without blocking).
+void requestSoilTemp() {
+#if USE_DS18B20
+  soilThermo.requestTemperatures();
+#endif
+}
+float readSoilTemp() {
+#if USE_DS18B20
+  float t = soilThermo.getTempCByIndex(0);
+  return (t == DEVICE_DISCONNECTED_C || t < -55 || t > 125) ? NAN : t;
+#else
+  return NAN;
+#endif
+}
+
 void startSample(const String& trigger) {
-  setMotors("stop", 0);                 // never drag the probe
+  setMotors("stop", 0);                 // never drag the probes
   sampleTrigger = trigger;
   soilPower(true);
-  ecRods(true);
-  servoWrite(SERVO_DOWN_DEG);
+  probesDown();
   probe = P_LOWERING;
-  probeNextAt = millis() + max((unsigned long)SERVO_MOVE_MS, (unsigned long)EC_LOWER_MS);
+  probeNextAt = millis() + SERVO_MOVE_MS;
 }
 
 void raiseProbe() {
   soilPower(false);
-  ecRods(false);
-  servoWrite(SERVO_UP_DEG);
+  probesUp();
   probe = P_RAISING;
   probeNextAt = millis() + SERVO_MOVE_MS;
 }
@@ -379,6 +336,7 @@ void readAndPublishSoil() {
   }
   lastSoilRaw = sum / SOIL_SAMPLES;
   lastSoilPct = soilPercent(lastSoilRaw);
+  lastSoilTempC = readSoilTemp();       // conversion was started when the probe reached the soil
   lastSampleAt = millis();
 
   JsonDocument doc;
@@ -388,14 +346,10 @@ void readAndPublishSoil() {
   doc["spread"] = hi - lo;              // large spread = poor probe contact
   doc["samples"] = SOIL_SAMPLES;
   doc["trigger"] = sampleTrigger;
-#if USE_EC
-  doc["ec_mode"] = EC_MODE == 0 ? "galvanic" : "ac";
-  doc["ec_raw"] = round(readEcRaw() * 10) / 10.0;   // laptop converts to uS/cm with its calibration
-  float ect = readEcTempC();
-  if (isnan(ect)) doc["ec_temp_c"] = nullptr; else doc["ec_temp_c"] = round(ect * 10) / 10.0;
-#endif
+  if (isnan(lastSoilTempC)) doc["soil_temp_c"] = nullptr;
+  else doc["soil_temp_c"] = round(lastSoilTempC * 10) / 10.0;
   doc["uptime_s"] = millis() / 1000;
-  char buf[320];
+  char buf[256];
   size_t n = serializeJson(doc, buf);
   mqtt.publish(T_SOIL.c_str(), buf, n);
   Serial.printf("SOIL %s\n", buf);
@@ -405,7 +359,8 @@ void updateProbe(unsigned long now) {
   if (!probeBusy() || (long)(now - probeNextAt) < 0) return;
   if (probe == P_LOWERING) {
     probe = P_SETTLING;
-    probeNextAt = now + SOIL_SETTLE_MS;
+    probeNextAt = now + max((unsigned long)SOIL_SETTLE_MS, 1000UL);   // DS18B20 needs 750 ms
+    requestSoilTemp();
   } else if (probe == P_SETTLING) {
     readAndPublishSoil();
     raiseProbe();
@@ -452,8 +407,7 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
       if (probeBusy()) { ack("soil", String("busy: ") + probeName(probe)); return; }
       setMotors("stop", 0);
       soilPower(true);
-      ecRods(true);
-      servoWrite(SERVO_DOWN_DEG);
+      probesDown();
       probe = P_DOWN;
       ack("soil", "probe down (wheels locked until up)");
     } else if (action == "up") {
@@ -462,11 +416,17 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
     } else if (action == "angle") {
       if (probeBusy()) { ack("soil", String("busy: ") + probeName(probe)); return; }
       int deg = constrain((int)(doc["deg"] | SERVO_UP_DEG), 0, 180);
+      String which = doc["servo"] | "moisture";
       setMotors("stop", 0);
       soilPower(true);
+#if TEMP_SERVO_SEPARATE
+      if (which == "temp") servoWriteOn(PIN_TEMP_SERVO, CH_TEMP_SERVO, deg);
+      else servoWrite(deg);
+#else
       servoWrite(deg);
+#endif
       probe = P_MANUAL;
-      ack("soil", "servo at " + String(deg) + " deg (send up to park)");
+      ack("soil", which + " servo at " + String(deg) + " deg (send up to park)");
     } else {
       ack("soil", "unknown action: " + action);
     }
@@ -555,14 +515,17 @@ void publishSensors() {
     doc["soil_pct"] = lastSoilPct;
     doc["soil_raw"] = lastSoilRaw;
     doc["soil_age_s"] = (millis() - lastSampleAt) / 1000;
+    if (!isnan(lastSoilTempC)) doc["soil_temp_c"] = round(lastSoilTempC * 10) / 10.0;
   } else {
     doc["soil_pct"] = nullptr;
   }
   // While the probe is held down by hand, also send a live reading (for calibration)
   if (probe == P_DOWN || probe == P_MANUAL) {
     doc["soil_live_raw"] = analogRead(PIN_SOIL);
-#if USE_EC
-    if (probe == P_DOWN) doc["ec_live_raw"] = round(readEcRaw() * 10) / 10.0;   // for calibrate_ec.py
+#if USE_DS18B20
+    float t = readSoilTemp();            // result of the conversion started 5 s ago
+    if (!isnan(t)) doc["soil_live_temp_c"] = round(t * 10) / 10.0;
+    requestSoilTemp();
 #endif
   }
   doc["probe"] = probeName(probe);
@@ -587,14 +550,6 @@ void setup() {
   delay(200);
 
   pinMode(PIN_RELAY, OUTPUT);
-#if USE_EC
-  pinMode(PIN_EC_RELAY, OUTPUT);
-  ecRods(false);
-  analogSetPinAttenuation(PIN_EC_SIG, ADC_11db);
-#if EC_USE_T1
-  analogSetPinAttenuation(PIN_EC_T1, ADC_11db);
-#endif
-#endif
   pinMode(PIN_BUZZER, OUTPUT);
   pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
   pinMode(PIN_IN3, OUTPUT); pinMode(PIN_IN4, OUTPUT);
@@ -603,6 +558,9 @@ void setup() {
   pwmSetup(PIN_SERVO, CH_SERVO, SERVO_PWM_FREQ, SERVO_PWM_BITS);
   pwmSetup(PIN_PAN, CH_PAN, SERVO_PWM_FREQ, SERVO_PWM_BITS);
   pwmSetup(PIN_TILT, CH_TILT, SERVO_PWM_FREQ, SERVO_PWM_BITS);
+#if TEMP_SERVO_SEPARATE
+  pwmSetup(PIN_TEMP_SERVO, CH_TEMP_SERVO, SERVO_PWM_FREQ, SERVO_PWM_BITS);
+#endif
   stopDriveAndPump();
   aimCamera(CAM_PAN_CENTER, CAM_TILT_CENTER);
 #if SOIL_POWER_SWITCHED
@@ -613,7 +571,7 @@ void setup() {
   pinMode(PIN_TRIG, OUTPUT);
   pinMode(PIN_ECHO, INPUT);
 #endif
-  servoWrite(SERVO_UP_DEG);              // park the probe at power-up
+  probesUp();                            // park both probes at power-up
   probe = P_RAISING;
   probeNextAt = millis() + SERVO_MOVE_MS;
 
@@ -621,6 +579,12 @@ void setup() {
   analogSetPinAttenuation(PIN_SOIL, ADC_11db);   // full 0-3.3V range
   analogSetPinAttenuation(PIN_LDR, ADC_11db);
   dht.begin();
+#if USE_DS18B20
+  soilThermo.begin();
+  soilThermo.setResolution(12);          // 0.0625 C steps, 750 ms per reading
+  soilThermo.setWaitForConversion(false);
+  if (soilThermo.getDeviceCount() == 0) Serial.println("DS18B20 not found: check wiring and the 4.7k pull-up");
+#endif
 #if USE_BH1750
   Wire.begin(21, 22);
   lightMeter.begin();

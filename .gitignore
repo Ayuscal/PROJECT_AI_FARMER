@@ -4,4 +4,3 @@ laptop/captures/
 __pycache__/
 *.pyc
 passwd
-laptop/ec_calibration.json
