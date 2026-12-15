@@ -18,9 +18,10 @@
 // Topics become farm/<NODE_ID>/...
 #define NODE_ID        "node1"
 
-// ---- Light sensor: pick one ----
-// 1 = BH1750 on I2C (SDA 21, SCL 22), 0 = LDR voltage divider on GPIO35
-#define USE_BH1750     0
+// ---- Optional extras (your rover: DHT22 only, so all off) ----
+#define USE_BH1750     0      // 1 = BH1750 light sensor on I2C (SDA 21, SCL 22)
+#define USE_LDR        0      // 1 = LDR voltage divider on GPIO35
+#define USE_PUMP       0      // 1 = water pump relay on GPIO26
 
 // ---- Soil moisture calibration (raw 12-bit ADC values) ----
 // Lower the probe (python send_command.py soil down), read soil_raw in dry

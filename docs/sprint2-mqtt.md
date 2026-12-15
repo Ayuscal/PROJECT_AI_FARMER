@@ -35,7 +35,7 @@ Two boards, two jobs:
 |---|---|---|---|
 | DHT22 | DATA | GPIO4 | 10k pull-up to 3.3V if the module has none. VCC 3.3V |
 | Soil moisture probe | AO | GPIO34 | Must be an ADC1 pin (GPIO32 to 39). VCC 3.3V |
-| LDR divider | middle point | GPIO35 | ADC1. Or BH1750: SDA GPIO21, SCL GPIO22 |
+| LDR divider (optional) | middle point | GPIO35 | Not on your rover. `USE_LDR 1` if you add one. Or BH1750: SDA GPIO21, SCL GPIO22 |
 | Servo (lifts soil probe) | signal (orange/yellow) | GPIO18 | Red and brown wires go to the **separate 5V supply**, see Power |
 | Pan servo (camera side to side) | signal | GPIO19 | 5V supply, same as above |
 | Tilt servo (camera up/down) | signal | GPIO13 | 5V supply, same as above |
@@ -47,7 +47,7 @@ Two boards, two jobs:
 | L298N | ENB | GPIO33 | Right wheels speed. Remove the ENB jumper |
 | Servo (separate DS18B20 arm, optional) | signal | GPIO22 | Not needed on your rover: the DS18B20 is fixed to the moisture probe's arm, so one servo lowers both (`TEMP_SERVO_SEPARATE 0`, the default). Only for a second arm, with `TEMP_SERVO_SEPARATE 1` |
 | DS18B20 waterproof probe | yellow (data) | GPIO5 | **4.7 kΩ resistor from data to 3.3V** (required). Red to 3.3V, black to GND. Some probes use white for data |
-| Relay (pump) | IN | GPIO26 | Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
+| Relay (pump, optional) | IN | GPIO26 | Not on your rover: set `USE_PUMP 1` if you add one. Most blue relay boards are active-LOW (`RELAY_ACTIVE_LOW 1`) |
 | Buzzer | + | GPIO23 | Use a transistor if it's a large buzzer |
 
 **Four wheels on one L298N:** the L298N has two channels, so wire the two left motors in parallel to OUT1/OUT2 and the two right motors in parallel to OUT3/OUT4. If one side spins the wrong way, swap that side's two motor wires (or a single motor's wires if only one wheel is reversed). This gives tank steering: `left` and `right` spin the rover in place.

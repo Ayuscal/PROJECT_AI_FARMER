@@ -66,6 +66,12 @@
 #ifndef TEMP_SERVO_SEPARATE
   #define TEMP_SERVO_SEPARATE 0
 #endif
+#ifndef USE_PUMP
+  #define USE_PUMP 0
+#endif
+#ifndef USE_LDR
+  #define USE_LDR 0
+#endif
 #ifndef TEMP_SERVO_UP_DEG
   #define TEMP_SERVO_UP_DEG 10
 #endif
@@ -440,6 +446,10 @@ void onMessage(char* topic, byte* payload, unsigned int len) {
     ack("camera", "pan " + String(panDeg) + " tilt " + String(tiltDeg));
 
   } else if (cmd == "pump") {
+#if !USE_PUMP
+    ack("pump", "no pump fitted (USE_PUMP 0)");
+    return;
+#endif
     String state = doc["state"] | "off";
     if (state == "on") {
       int secs = constrain((int)(doc["seconds"] | 5), 1, PUMP_MAX_SECONDS);
@@ -507,7 +517,7 @@ void publishSensors() {
 #if USE_BH1750
   float lux = lightMeter.readLightLevel();
   if (lux < 0) doc["light_lux"] = nullptr; else doc["light_lux"] = round(lux);
-#else
+#elif USE_LDR
   doc["light_raw"] = analogRead(PIN_LDR);   // higher = brighter if LDR is on the 3.3V side
 #endif
   // Last completed soil sample (null until the first one)
